@@ -180,78 +180,87 @@ def run_interactive_session(config: AppConfig, console: Console) -> None:
     while True:
         try:
             raw = prompter.ask("alpha-hunter > ").strip()
-        except (EOFError, KeyboardInterrupt):
+        except EOFError:
             console.print("\n[cyan]Exiting ALPHA HUNTER.[/cyan]")
             break
+        except KeyboardInterrupt:
+            console.print("\n[yellow]Interrupted. Type 'exit' or press Ctrl+D to quit.[/yellow]")
+            continue
 
         if not raw:
             continue
         if raw.lower() in {"exit", "quit", "/exit", "/quit"}:
             console.print("[cyan]Session saved. Goodbye.[/cyan]")
             break
-        if raw.lower() in {"/help", "help", "?"}:
-            print_info(console, "ALPHA HUNTER Commands", HELP_TEXT.strip())
-            continue
-        if raw.lower() == "/scope":
-            scope = session.scope.list_scope()
-            print_info(console, "Authorized Scope", "\n".join(scope) if scope else "No targets authorized yet.")
-            continue
-        if raw.lower() == "/tools":
-            _print_tools_table(console, registry)
-            continue
-        if raw.lower() == "/history":
-            _print_history_table(console, memory)
-            continue
-        if raw.lower() == "/apikey":
-            if configure_api_key_interactive(config, console, prompter, provider_manager):
-                with console.status("[bold cyan]Verifying AI connectivity...[/bold cyan]"):
-                    ok, detail = provider_manager.test_connectivity()
-                if ok:
-                    print_info(console, "AI Connected", f"{config.ai_provider} / {config.ai_model}: {detail}")
-                else:
-                    print_error(console, "AI Connectivity Warning", detail)
-            continue
-        if raw.lower() == "/report":
-            agent.generate_reports()
-            continue
-        if raw.lower().startswith("/language"):
-            parts = raw.split(maxsplit=1)
-            lang = parts[1].strip().lower() if len(parts) > 1 else "english"
-            lang_norm = "tanglish" if lang in {"ta", "tanglish"} else "english"
-            config.language = lang_norm  # type: ignore[assignment]
-            agent.ai_engine.default_language = lang_norm
-            print_info(console, "Language Updated", f"Explanation language set to: {lang_norm}")
-            continue
-        if raw.lower().startswith("/provider"):
-            parts = raw.split()
-            if len(parts) >= 2:
-                try:
-                    new_model = parts[2] if len(parts) >= 3 else None
-                    provider_manager.switch_provider(parts[1], new_model)
-                    print_info(console, "AI Provider Switched", f"Active: {config.ai_provider} / {config.ai_model}")
-                except ProviderError as exc:
-                    print_error(console, "Provider Switch Error", str(exc))
-            else:
-                print_key_value_table(console, "Current AI Provider", {"Provider": config.ai_provider, "Model": config.ai_model})
-            continue
-        if raw.lower() == "/clear":
-            session = InvestigationSession.start_new(
-                memory=memory,
-                title="Interactive Investigation",
-                pre_authorized=config.authorized_targets,
-            )
-            agent = AlphaHunterAgent(
-                config=config,
-                console=console,
-                prompter=prompter,
-                session=session,
-                provider_manager=provider_manager,
-                registry=registry,
-            )
-            print_info(console, "New Session", f"Started isolated session #{session.session_id}")
-            continue
 
-        agent.handle_prompt(raw)
+        try:
+            if raw.lower() in {"/help", "help", "?"}:
+                print_info(console, "ALPHA HUNTER Commands", HELP_TEXT.strip())
+                continue
+            if raw.lower() == "/scope":
+                scope = session.scope.list_scope()
+                print_info(console, "Authorized Scope", "\n".join(scope) if scope else "No targets authorized yet.")
+                continue
+            if raw.lower() == "/tools":
+                _print_tools_table(console, registry)
+                continue
+            if raw.lower() == "/history":
+                _print_history_table(console, memory)
+                continue
+            if raw.lower() == "/apikey":
+                if configure_api_key_interactive(config, console, prompter, provider_manager):
+                    with console.status("[bold cyan]Verifying AI connectivity...[/bold cyan]"):
+                        ok, detail = provider_manager.test_connectivity()
+                    if ok:
+                        print_info(console, "AI Connected", f"{config.ai_provider} / {config.ai_model}: {detail}")
+                    else:
+                        print_error(console, "AI Connectivity Warning", detail)
+                continue
+            if raw.lower() == "/report":
+                agent.generate_reports()
+                continue
+            if raw.lower().startswith("/language"):
+                parts = raw.split(maxsplit=1)
+                lang = parts[1].strip().lower() if len(parts) > 1 else "english"
+                lang_norm = "tanglish" if lang in {"ta", "tanglish"} else "english"
+                config.language = lang_norm  # type: ignore[assignment]
+                agent.ai_engine.default_language = lang_norm
+                print_info(console, "Language Updated", f"Explanation language set to: {lang_norm}")
+                continue
+            if raw.lower().startswith("/provider"):
+                parts = raw.split()
+                if len(parts) >= 2:
+                    try:
+                        new_model = parts[2] if len(parts) >= 3 else None
+                        provider_manager.switch_provider(parts[1], new_model)
+                        print_info(console, "AI Provider Switched", f"Active: {config.ai_provider} / {config.ai_model}")
+                    except ProviderError as exc:
+                        print_error(console, "Provider Switch Error", str(exc))
+                else:
+                    print_key_value_table(console, "Current AI Provider", {"Provider": config.ai_provider, "Model": config.ai_model})
+                continue
+            if raw.lower() == "/clear":
+                session = InvestigationSession.start_new(
+                    memory=memory,
+                    title="Interactive Investigation",
+                    pre_authorized=config.authorized_targets,
+                )
+                agent = AlphaHunterAgent(
+                    config=config,
+                    console=console,
+                    prompter=prompter,
+                    session=session,
+                    provider_manager=provider_manager,
+                    registry=registry,
+                )
+                print_info(console, "New Session", f"Started isolated session #{session.session_id}")
+                continue
+
+            agent.handle_prompt(raw)
+        except KeyboardInterrupt:
+            console.print("\n[yellow]Operation cancelled. Returning to alpha-hunter prompt.[/yellow]")
+        except Exception as exc:
+            print_error(console, "Recovered Session Error", f"Operation failed safely: {exc}")
 
 
 def run_oneshot_prompt(config: AppConfig, console: Console, prompt: str) -> int:

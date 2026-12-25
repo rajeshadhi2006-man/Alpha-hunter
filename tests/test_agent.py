@@ -415,3 +415,37 @@ def test_save_env_settings_updates_and_preserves_comments(tmp_path, monkeypatch)
     assert cfg.gemini_api_key == "AIzaSavedInEnvTest123456"
     assert cfg.ai_model == "gemini-3.5-flash-lite"
 
+
+def test_interactive_session_survives_ctrl_c_and_errors(tmp_path, monkeypatch) -> None:
+    from ui.terminal import run_interactive_session
+
+    cfg = AppConfig(
+        gemini_api_key="AIzaDummyKey123456",
+        db_path=tmp_path / "repl.db",
+        reports_dir=tmp_path / "reports",
+        logs_dir=tmp_path / "logs",
+    )
+    buf = StringIO()
+    console = Console(file=buf, force_terminal=False)
+
+    events = iter([KeyboardInterrupt(), "trigger_boom", "hi", "exit"])
+
+    def fake_ask(self, prompt_text="alpha-hunter > "):
+        nxt = next(events)
+        if isinstance(nxt, BaseException):
+            raise nxt
+        return nxt
+
+    monkeypatch.setattr(TerminalPrompter, "ask", fake_ask)
+    monkeypatch.setattr("core.provider_manager.ProviderManager.test_connectivity", lambda self: (True, "Connected"))
+    monkeypatch.setattr(
+        "core.agent.AlphaHunterAgent.handle_prompt",
+        lambda self, p, auto_report=False: (_ for _ in ()).throw(RuntimeError("boom")) if p == "trigger_boom" else {"status": "ok"},
+    )
+
+    run_interactive_session(cfg, console)
+    out = buf.getvalue()
+    assert "Interrupted." in out
+    assert "Recovered Session Error" in out
+    assert "Session saved. Goodbye." in out
+
