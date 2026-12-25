@@ -56,6 +56,7 @@ class AppConfig(BaseModel):
     ai_model: str = "gemini-3.5-flash-lite"
     gemini_api_key: str = ""
     openai_api_key: str = ""
+    openai_base_url: str = ""
     anthropic_api_key: str = ""
     log_level: str = "INFO"
     db_path: Path = Path("alpha_hunter.db")
@@ -168,6 +169,7 @@ def load_config(env_path: Path | None = None, base_dir: Path | None = None) -> A
         ai_model=model,
         gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
         openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
+        openai_base_url=os.getenv("OPENAI_BASE_URL", "").strip(),
         anthropic_api_key=os.getenv("ANTHROPIC_API_KEY", "").strip(),
         log_level=os.getenv("LOG_LEVEL", "INFO"),
         db_path=_resolve_path(os.getenv("ALPHA_HUNTER_DB", ""), "alpha_hunter.db"),

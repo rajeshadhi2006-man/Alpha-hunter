@@ -357,3 +357,37 @@ def test_gemini_503_failover_to_backup_model() -> None:
     assert provider.model == BACKUP_GEMINI_MODEL
     assert calls == [RECOMMENDED_GEMINI_MODEL, BACKUP_GEMINI_MODEL]
 
+
+def test_instant_greeting_fast_path_and_openai_base_url(tmp_path) -> None:
+    cfg = AppConfig(
+        ai_provider="openai",
+        ai_model="llama-3.3-70b-versatile",
+        openai_api_key="sk-fake-groq-key-123456",
+        openai_base_url="https://api.groq.com/openai/v1",
+        db_path=tmp_path / "g.db",
+        reports_dir=tmp_path / "reports",
+        logs_dir=tmp_path / "logs",
+    )
+    pm = ProviderManager(cfg)
+    provider = pm.get_provider()
+    assert provider._base_url == "https://api.groq.com/openai/v1"
+
+    db = DatabaseManager(cfg.db_path)
+    session = InvestigationSession.start_new(memory=MemoryManager(db), title="Fast Greeting")
+    console = Console(file=StringIO(), force_terminal=False)
+    mock_provider = MagicMock(spec=AIProvider)
+    pm._provider = mock_provider
+
+    agent = AlphaHunterAgent(
+        config=cfg,
+        console=console,
+        prompter=TerminalPrompter(console),
+        session=session,
+        provider_manager=pm,
+        registry=ToolRegistry(),
+    )
+    res = agent.handle_prompt("hi")
+    assert res["status"] == "greeting"
+    mock_provider.generate_structured.assert_not_called()
+    mock_provider.generate_text.assert_not_called()
+

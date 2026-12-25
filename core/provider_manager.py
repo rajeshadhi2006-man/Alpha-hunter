@@ -47,7 +47,11 @@ class ProviderManager:
         if provider_name == "gemini":
             return GeminiProvider(api_key=self.config.gemini_api_key, model=model)
         if provider_name == "openai":
-            return OpenAIProvider(api_key=self.config.openai_api_key, model=model)
+            return OpenAIProvider(
+                api_key=self.config.openai_api_key,
+                model=model,
+                base_url=self.config.openai_base_url,
+            )
         if provider_name == "anthropic":
             return AnthropicProvider(api_key=self.config.anthropic_api_key, model=model)
         raise ProviderError(f"Unsupported provider '{provider_name}'")

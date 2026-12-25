@@ -66,11 +66,39 @@ class AlphaHunterAgent:
         self.finding_engine = FindingEngine(CVEIntelligenceClient())
         self._scope_confirm_fn = scope_confirm_fn
 
+    _INSTANT_GREETINGS = {
+        "hi",
+        "hello",
+        "hey",
+        "yo",
+        "hola",
+        "vanakkam",
+        "good morning",
+        "good afternoon",
+        "good evening",
+        "thanks",
+        "thank you",
+        "ok",
+        "okay",
+    }
+
     def handle_prompt(self, user_prompt: str, auto_report: bool = False) -> dict:
         """Run the unified AI + CLI pipeline for one natural-language prompt."""
         prompt = user_prompt.strip()
         if not prompt:
             return {"status": "empty"}
+
+        normalized = prompt.lower().rstrip("!.,?")
+        if normalized in self._INSTANT_GREETINGS:
+            reply = (
+                "ALPHA HUNTER ready. Describe an authorized security task, for example:\n"
+                "- Find open ports and vulnerabilities on 127.0.0.1\n"
+                "- Analyze HTTP security headers of https://example.com\n"
+                "- Investigate suspicious authentication logs in /var/log/auth.log\n"
+                "Type /help for session shortcuts."
+            )
+            print_info(self.console, "ALPHA HUNTER", reply)
+            return {"status": "greeting", "answer": reply}
 
         ctx = self.session.context()
 

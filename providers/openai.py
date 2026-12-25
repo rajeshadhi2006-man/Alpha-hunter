@@ -18,9 +18,10 @@ class OpenAIProvider(AIProvider):
 
     name = "openai"
 
-    def __init__(self, api_key: str, model: str = "gpt-4o-mini") -> None:
+    def __init__(self, api_key: str, model: str = "gpt-4o-mini", base_url: str = "") -> None:
         self._api_key = api_key.strip()
         self.model = model
+        self._base_url = base_url.strip() or None
         self._client = None
 
     def _get_client(self):
@@ -29,7 +30,12 @@ class OpenAIProvider(AIProvider):
         if self._client is None:
             from openai import OpenAI
 
-            self._client = OpenAI(api_key=self._api_key, timeout=15.0, max_retries=1)
+            self._client = OpenAI(
+                api_key=self._api_key,
+                base_url=self._base_url,
+                timeout=15.0,
+                max_retries=1,
+            )
         return self._client
 
     def check_connectivity(self) -> tuple[bool, str]:
@@ -38,7 +44,7 @@ class OpenAIProvider(AIProvider):
         try:
             from openai import OpenAI
 
-            probe = OpenAI(api_key=self._api_key, timeout=5.0)
+            probe = OpenAI(api_key=self._api_key, base_url=self._base_url, timeout=5.0)
             probe.models.retrieve(self.model)
             return True, "Connected"
         except Exception as exc:
