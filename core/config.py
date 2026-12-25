@@ -1,0 +1,223 @@
+"""Configuration management and environment validation for ALPHA HUNTER."""
+
+from __future__ import annotations
+
+import logging
+import os
+import platform
+import sys
+from pathlib import Path
+from typing import Literal
+
+from dotenv import load_dotenv
+from pydantic import BaseModel, Field, field_validator
+
+SupportedProvider = Literal["gemini", "openai", "anthropic"]
+SupportedLanguage = Literal["english", "tanglish"]
+
+DEFAULT_MODELS: dict[str, str] = {
+    "gemini": "gemini-2.5-flash",
+    "openai": "gpt-4o-mini",
+    "anthropic": "claude-3-5-sonnet-latest",
+}
+
+
+def mask_secret(value: str | None) -> str:
+    """Return a non-sensitive representation of a secret credential."""
+    if not value or not value.strip():
+        return "Not configured"
+    cleaned = value.strip()
+    if len(cleaned) <= 8:
+        return "**** (configured)"
+    return f"{cleaned[:4]}...{cleaned[-4:]} (configured)"
+
+
+class SecretRedactingFilter(logging.Filter):
+    """Logging filter that strips known API secrets from log records."""
+
+    def __init__(self, secrets: list[str]) -> None:
+        super().__init__()
+        self._secrets = [s for s in secrets if s and len(s) >= 6]
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.getMessage()
+        for secret in self._secrets:
+            if secret in msg:
+                msg = msg.replace(secret, "[REDACTED_CREDENTIAL]")
+        record.msg = msg
+        record.args = ()
+        return True
+
+
+class AppConfig(BaseModel):
+    """Validated runtime configuration for ALPHA HUNTER."""
+
+    ai_provider: SupportedProvider = "gemini"
+    ai_model: str = "gemini-2.5-flash"
+    gemini_api_key: str = ""
+    openai_api_key: str = ""
+    anthropic_api_key: str = ""
+    log_level: str = "INFO"
+    db_path: Path = Path("alpha_hunter.db")
+    reports_dir: Path = Path("reports")
+    logs_dir: Path = Path("logs")
+    language: SupportedLanguage = "english"
+    max_output_bytes: int = Field(default=65536, ge=4096, le=1048576)
+    default_timeout: int = Field(default=120, ge=5, le=1800)
+    authorized_targets: list[str] = Field(default_factory=list)
+    base_dir: Path = Field(default_factory=Path.cwd)
+
+    @field_validator("log_level")
+    @classmethod
+    def _validate_log_level(cls, value: str) -> str:
+        upper = value.strip().upper()
+        if upper not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+            return "INFO"
+        return upper
+
+    @field_validator("ai_provider", mode="before")
+    @classmethod
+    def _normalize_provider(cls, value: str) -> str:
+        cleaned = (value or "gemini").strip().lower()
+        if cleaned not in {"gemini", "openai", "anthropic"}:
+            raise ValueError(f"Unsupported AI_PROVIDER '{value}'. Choose gemini, openai, or anthropic.")
+        return cleaned
+
+    @field_validator("language", mode="before")
+    @classmethod
+    def _normalize_language(cls, value: str) -> str:
+        cleaned = (value or "english").strip().lower()
+        return cleaned if cleaned in {"english", "tanglish"} else "english"
+
+    def active_api_key(self, provider: str | None = None) -> str:
+        """Return the API key for the selected or specified provider."""
+        target = (provider or self.ai_provider).lower()
+        if target == "gemini":
+            return self.gemini_api_key
+        if target == "openai":
+            return self.openai_api_key
+        if target == "anthropic":
+            return self.anthropic_api_key
+        return ""
+
+    def has_active_api_key(self, provider: str | None = None) -> bool:
+        """Check whether an API key is configured for the provider."""
+        return bool(self.active_api_key(provider).strip())
+
+    def safe_summary(self) -> dict[str, str]:
+        """Return a credential-safe configuration summary for display."""
+        return {
+            "AI Provider": self.ai_provider,
+            "AI Model": self.ai_model,
+            "Gemini API Key": mask_secret(self.gemini_api_key),
+            "OpenAI API Key": mask_secret(self.openai_api_key),
+            "Anthropic API Key": mask_secret(self.anthropic_api_key),
+            "Language": self.language,
+            "Log Level": self.log_level,
+            "Database Path": str(self.db_path),
+            "Reports Directory": str(self.reports_dir),
+            "Logs Directory": str(self.logs_dir),
+            "Default Timeout (s)": str(self.default_timeout),
+            "Max Output (bytes)": str(self.max_output_bytes),
+            "Pre-authorized Targets": ", ".join(self.authorized_targets) if self.authorized_targets else "Prompt on demand",
+        }
+
+    def ensure_directories(self) -> None:
+        """Create required runtime directories if they do not exist."""
+        self.reports_dir.mkdir(parents=True, exist_ok=True)
+        self.logs_dir.mkdir(parents=True, exist_ok=True)
+        if self.db_path.parent and str(self.db_path.parent) != ".":
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+
+
+def load_config(env_path: Path | None = None, base_dir: Path | None = None) -> AppConfig:
+    """Load and validate configuration from .env and environment variables."""
+    root = base_dir or Path.cwd()
+    dotenv_file = env_path or (root / ".env")
+    if dotenv_file.exists():
+        load_dotenv(dotenv_path=dotenv_file, override=False)
+
+    provider = os.getenv("AI_PROVIDER", "gemini").strip().lower() or "gemini"
+    raw_model = os.getenv("AI_MODEL", "").strip()
+    model = raw_model or DEFAULT_MODELS.get(provider, "gemini-2.5-flash")
+
+    raw_targets = os.getenv("ALPHA_HUNTER_AUTHORIZED_TARGETS", "").strip()
+    targets = [t.strip() for t in raw_targets.split(",") if t.strip()] if raw_targets else []
+
+    def _resolve_path(env_val: str, default_rel: str) -> Path:
+        p = Path(env_val.strip() or default_rel)
+        return p if p.is_absolute() else (root / p)
+
+    cfg = AppConfig(
+        ai_provider=provider,  # type: ignore[arg-type]
+        ai_model=model,
+        gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
+        openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
+        anthropic_api_key=os.getenv("ANTHROPIC_API_KEY", "").strip(),
+        log_level=os.getenv("LOG_LEVEL", "INFO"),
+        db_path=_resolve_path(os.getenv("ALPHA_HUNTER_DB", ""), "alpha_hunter.db"),
+        reports_dir=_resolve_path(os.getenv("ALPHA_HUNTER_REPORTS_DIR", ""), "reports"),
+        logs_dir=_resolve_path(os.getenv("ALPHA_HUNTER_LOGS_DIR", ""), "logs"),
+        language=os.getenv("ALPHA_HUNTER_LANGUAGE", "english"),  # type: ignore[arg-type]
+        max_output_bytes=int(os.getenv("ALPHA_HUNTER_MAX_OUTPUT_BYTES", "65536")),
+        default_timeout=int(os.getenv("ALPHA_HUNTER_DEFAULT_TIMEOUT", "120")),
+        authorized_targets=targets,
+        base_dir=root,
+    )
+    cfg.ensure_directories()
+    return cfg
+
+
+def setup_logging(config: AppConfig) -> logging.Logger:
+    """Configure file-based logging with credential redaction."""
+    config.ensure_directories()
+    logger = logging.getLogger("alpha_hunter")
+    logger.setLevel(getattr(logging, config.log_level, logging.INFO))
+    logger.handlers.clear()
+
+    log_file = config.logs_dir / "alpha_hunter.log"
+    handler = logging.FileHandler(log_file, encoding="utf-8")
+    formatter = logging.Formatter(
+        "%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
+    handler.setFormatter(formatter)
+    handler.addFilter(
+        SecretRedactingFilter(
+            [config.gemini_api_key, config.openai_api_key, config.anthropic_api_key]
+        )
+    )
+    logger.addHandler(handler)
+    logger.propagate = False
+    return logger
+
+
+def detect_kali_linux() -> dict[str, str | bool]:
+    """Detect whether the runtime host is Kali Linux and gather OS metadata."""
+    system = platform.system()
+    release_file = Path("/etc/os-release")
+    is_kali = False
+    pretty_name = f"{system} {platform.release()}"
+
+    if system == "Linux" and release_file.exists():
+        try:
+            content = release_file.read_text(encoding="utf-8", errors="ignore")
+            kv: dict[str, str] = {}
+            for line in content.splitlines():
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    kv[k.strip()] = v.strip().strip('"')
+            os_id = kv.get("ID", "").lower()
+            id_like = kv.get("ID_LIKE", "").lower()
+            pretty_name = kv.get("PRETTY_NAME", pretty_name)
+            is_kali = os_id == "kali" or "kali" in pretty_name.lower() or "kali" in id_like
+        except OSError:
+            pass
+
+    return {
+        "is_kali": is_kali,
+        "system": system,
+        "pretty_name": pretty_name,
+        "python_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
+        "is_root": (os.geteuid() == 0) if hasattr(os, "geteuid") else False,
+    }

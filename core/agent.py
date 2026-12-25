@@ -1,0 +1,328 @@
+"""Unified AI + CLI cybersecurity agent orchestrating the full pipeline."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Callable
+
+from rich.console import Console
+from rich.panel import Panel
+
+from analysis.cve_intelligence import CVEIntelligenceClient
+from analysis.evidence import collect_evidence
+from analysis.finding_engine import FindingEngine
+from core.ai_engine import AIEngine, PlannedStep
+from core.approval import ApprovalManager
+from core.command_engine import CommandExecutionEngine
+from core.command_validator import CommandValidator
+from core.config import AppConfig
+from core.planner import InvestigationPlanner
+from core.provider_manager import ProviderManager
+from core.session import InvestigationSession
+from reporting import next_report_base_path
+from reporting.html_report import generate_html_report
+from reporting.json_report import generate_json_report
+from reporting.markdown_report import generate_markdown_report
+from tools.registry import ToolRegistry
+from ui.display import print_error, print_findings_table, print_info, print_stage
+from ui.prompts import TerminalPrompter
+
+
+class AlphaHunterAgent:
+    """Unified autonomous cybersecurity agent integrating AI planning and Kali CLI execution."""
+
+    def __init__(
+        self,
+        config: AppConfig,
+        console: Console,
+        prompter: TerminalPrompter,
+        session: InvestigationSession,
+        provider_manager: ProviderManager,
+        registry: ToolRegistry,
+        approval_input_fn: Callable[[], str] | None = None,
+        scope_confirm_fn: Callable[[str], bool] | None = None,
+    ) -> None:
+        self.config = config
+        self.console = console
+        self.prompter = prompter
+        self.session = session
+        self.provider_manager = provider_manager
+        self.registry = registry
+
+        self.ai_engine = AIEngine(provider_manager, default_language=config.language)
+        self.planner = InvestigationPlanner(self.ai_engine, self.registry)
+        self.validator = CommandValidator(self.session.scope)
+        self.exec_engine = CommandExecutionEngine(
+            self.validator,
+            default_timeout=config.default_timeout,
+            max_output_bytes=config.max_output_bytes,
+        )
+        self.approval_manager = ApprovalManager(
+            self.console,
+            self.prompter,
+            self.validator,
+            input_fn=approval_input_fn,
+        )
+        self.finding_engine = FindingEngine(CVEIntelligenceClient())
+        self._scope_confirm_fn = scope_confirm_fn
+
+    def handle_prompt(self, user_prompt: str, auto_report: bool = False) -> dict:
+        """Run the unified AI + CLI pipeline for one natural-language prompt."""
+        prompt = user_prompt.strip()
+        if not prompt:
+            return {"status": "empty"}
+
+        ctx = self.session.context()
+
+        # 1. Task understanding
+        print_stage(self.console, "AI", "Understanding objective...")
+        intent = self.ai_engine.understand_prompt(prompt, ctx)
+        self.session.memory.add_prompt(
+            self.session.session_id,
+            prompt,
+            intent.model_dump(),
+            language=intent.language,
+        )
+
+        if intent.language == "tanglish" and intent.tanglish_summary:
+            print_info(self.console, "Objective (Tanglish)", intent.tanglish_summary)
+
+        if intent.needs_clarification:
+            msg = "\n".join(f"- {q}" for q in intent.clarifying_questions) or "Please clarify target and scope."
+            print_info(self.console, "Clarification Needed", msg)
+            return {"status": "needs_clarification", "questions": intent.clarifying_questions}
+
+        # Handle reporting request
+        if intent.task_category == "reporting":
+            paths = self.generate_reports()
+            return {"status": "reported", "reports": [str(p) for p in paths]}
+
+        # Handle follow-up analytical questions on existing session context
+        if intent.task_category == "followup":
+            print_stage(self.console, "AI", "Analyzing session memory...")
+            answer = self.ai_engine.answer_followup(prompt, ctx)
+            print_info(self.console, "Investigation Analysis", answer)
+            return {"status": "answered", "answer": answer}
+
+        # 2. Scope verification for extracted targets
+        print_stage(self.console, "SECURITY", "Validating target scope...")
+        for target in intent.targets:
+            in_scope, _ = self.session.scope.is_in_scope(target)
+            if not in_scope:
+                if not self._confirm_target_authorization(target):
+                    print_error(
+                        self.console,
+                        "Authorization Declined",
+                        f"Target '{target}' was not authorized. Operation halted.",
+                    )
+                    return {"status": "scope_denied", "target": target}
+                try:
+                    self.session.authorize_target(target)
+                except ValueError as exc:
+                    print_error(self.console, "Invalid Target", str(exc))
+                    return {"status": "invalid_target", "error": str(exc)}
+
+        # 3. Planning & tool selection
+        print_stage(self.console, "AI", "Planning investigation...")
+        print_stage(self.console, "TOOLS", "Selecting suitable security tools...")
+        plan = self.planner.create_initial_plan(intent, ctx)
+        self.session.memory.add_plan(
+            self.session.session_id,
+            plan.stage,
+            plan.model_dump(),
+            plan.strategy_summary,
+        )
+
+        if not plan.steps:
+            answer = self.ai_engine.answer_followup(prompt, ctx)
+            print_info(self.console, "AI Guidance", answer)
+            return {"status": "guidance", "answer": answer}
+
+        print_info(
+            self.console,
+            plan.stage,
+            f"Strategy: {plan.strategy_summary}\nPlanned steps: {len(plan.steps)}",
+        )
+
+        executed_any = False
+        pending_steps = list(plan.steps)
+
+        while pending_steps:
+            step = pending_steps.pop(0)
+            outcome, followup_steps = self._execute_planned_step(step)
+            if outcome == "cancelled":
+                self.session.memory.update_session_status(self.session.session_id, "cancelled")
+                print_stage(self.console, "CLI", "Investigation cancelled by user.", style="yellow")
+                return {"status": "cancelled"}
+            if outcome == "executed":
+                executed_any = True
+                pending_steps.extend(followup_steps)
+
+        updated_ctx = self.session.context()
+        findings = updated_ctx.get("findings", [])
+
+        print_stage(self.console, "RESULT", "Assessment step(s) completed.", style="green")
+        if findings:
+            print_findings_table(self.console, findings)
+
+        if auto_report and executed_any:
+            paths = self.generate_reports()
+            return {"status": "completed", "findings": findings, "reports": [str(p) for p in paths]}
+
+        return {"status": "completed", "findings": findings}
+
+    def _confirm_target_authorization(self, target: str) -> bool:
+        if self._scope_confirm_fn is not None:
+            return self._scope_confirm_fn(target)
+        self.console.print(
+            Panel(
+                f"Target [bold cyan]{target}[/bold cyan] is not yet in the authorized session scope.\n"
+                "Confirm that you own or have explicit written authorization to assess this target.",
+                title="[bold yellow]Scope Authorization Check[/bold yellow]",
+                border_style="yellow",
+            )
+        )
+        ans = self.prompter.ask("Authorize this target for the current session? [y/N] > ").strip().lower()
+        return ans in {"y", "yes"}
+
+    def _execute_planned_step(self, step: PlannedStep) -> tuple[str, list[PlannedStep]]:
+        print_stage(self.console, "CLI", f"Preparing command for {step.tool_name}...")
+        adapter = self.registry.get(step.tool_name)
+        if not adapter:
+            print_error(self.console, "Tool Unavailable", f"Unknown tool '{step.tool_name}'.")
+            return "skipped", []
+
+        if not adapter.is_installed():
+            print_error(
+                self.console,
+                f"Tool Not Installed: {step.tool_name}",
+                f"'{step.tool_name}' is not available on this system.\n{adapter.install_instructions()}",
+            )
+            self.session.memory.record_execution(
+                session_id=self.session.session_id,
+                tool_name=step.tool_name,
+                command=[step.tool_name, *step.arguments],
+                target=step.target,
+                approval_status="unavailable",
+                stderr=f"Tool not installed. {adapter.install_instructions()}",
+            )
+            return "unavailable", []
+
+        decision = self.approval_manager.request_approval(
+            tool_name=step.tool_name,
+            arguments=step.arguments,
+            target=step.target,
+            purpose=step.purpose,
+            explanation=f"{step.why_suitable}\nExpected outcome: {step.expected_outcome}",
+            timeout=self.config.default_timeout,
+        )
+
+        if decision.status == "cancelled":
+            self.session.memory.record_execution(
+                session_id=self.session.session_id,
+                tool_name=decision.tool_name,
+                command=[decision.tool_name, *decision.arguments],
+                target=decision.target,
+                approval_status="cancelled",
+            )
+            return "cancelled", []
+
+        if decision.status == "rejected":
+            self.session.memory.record_execution(
+                session_id=self.session.session_id,
+                tool_name=decision.tool_name,
+                command=[decision.tool_name, *decision.arguments],
+                target=decision.target,
+                approval_status="rejected",
+            )
+            print_stage(self.console, "CLI", f"Skipped {decision.tool_name} (rejected by user).", style="yellow")
+            return "rejected", []
+
+        print_stage(self.console, "AI + CLI", f"Executing {decision.tool_name}...", style="green")
+        with self.console.status(f"[bold cyan]Running {decision.tool_name}...[/bold cyan]"):
+            result = adapter.execute(
+                engine=self.exec_engine,
+                arguments=decision.arguments,
+                target=decision.target,
+                approved=True,
+                timeout=self.config.default_timeout,
+            )
+
+        self.session.memory.record_execution(
+            session_id=self.session.session_id,
+            tool_name=decision.tool_name,
+            command=result.command,
+            target=decision.target,
+            approval_status="approved",
+            exit_code=result.exit_code,
+            stdout=result.stdout,
+            stderr=result.stderr,
+            timed_out=result.timed_out,
+            duration_ms=result.duration_ms,
+        )
+
+        if not result.executed or (result.error_message and not result.stdout):
+            print_error(
+                self.console,
+                f"Execution Issue ({decision.tool_name})",
+                result.error_message or result.stderr or "Command produced no output.",
+            )
+            return "failed", []
+
+        # Preview captured output concisely
+        preview = (result.stdout or result.stderr)[:1200]
+        if preview.strip():
+            self.console.print(Panel(preview, title=f"[bold green]Output: {decision.tool_name}[/bold green]", border_style="green"))
+
+        print_stage(self.console, "ANALYSIS", "Processing actual evidence...")
+        evidence = collect_evidence(self.registry, result)
+        ai_analysis = self.ai_engine.analyze_evidence(
+            tool_name=decision.tool_name,
+            command=result.command,
+            target=decision.target,
+            stdout=result.stdout,
+            stderr=result.stderr,
+            session_context=self.session.context(),
+        )
+        findings = self.finding_engine.build_findings(
+            evidence=evidence,
+            ai_analysis=ai_analysis,
+            verify_cves_online=True,
+        )
+        for finding in findings:
+            self.session.memory.record_finding(self.session.session_id, finding)
+
+        print_info(self.console, "Evidence Summary", ai_analysis.summary)
+        followups = self.planner.create_followup_steps(
+            tool_name=decision.tool_name,
+            target=decision.target,
+            parsed_evidence=evidence.parsed,
+        )
+        return "executed", followups
+
+    def generate_reports(self, fmt: str = "all") -> list[Path]:
+        """Generate Markdown, JSON, and/or HTML reports from real session data."""
+        ctx = self.session.context()
+        stem = next_report_base_path(self.config.reports_dir, self.session.session_id)
+        generated: list[Path] = []
+        fmt_lower = fmt.lower()
+
+        if fmt_lower in {"all", "md", "markdown"}:
+            md_path = generate_markdown_report(ctx, stem.with_suffix(".md"))
+            self.session.memory.record_report(self.session.session_id, "markdown", str(md_path))
+            generated.append(md_path)
+        if fmt_lower in {"all", "json"}:
+            json_path = generate_json_report(ctx, stem.with_suffix(".json"))
+            self.session.memory.record_report(self.session.session_id, "json", str(json_path))
+            generated.append(json_path)
+        if fmt_lower in {"all", "html"}:
+            html_path = generate_html_report(ctx, stem.with_suffix(".html"))
+            self.session.memory.record_report(self.session.session_id, "html", str(html_path))
+            generated.append(html_path)
+
+        print_info(
+            self.console,
+            "Reports Generated",
+            "\n".join(f"- {p}" for p in generated),
+        )
+        return generated

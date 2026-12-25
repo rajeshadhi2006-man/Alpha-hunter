@@ -1,0 +1,95 @@
+"""Tests for Markdown, JSON, and HTML reporting and Typer CLI commands."""
+
+from __future__ import annotations
+
+import json
+
+from typer.testing import CliRunner
+
+import main
+from core.memory import MemoryManager
+from database.models import DatabaseManager
+from reporting.html_report import generate_html_report
+from reporting.json_report import generate_json_report
+from reporting.markdown_report import generate_markdown_report
+
+
+def _sample_context(tmp_path):
+    db = DatabaseManager(tmp_path / "rep.db")
+    mem = MemoryManager(db)
+    sid = mem.create_session("Lab Assessment", target="192.168.1.10", scope=["192.168.1.10"])
+    mem.add_prompt(sid, "Check security headers on 192.168.1.10")
+    mem.record_execution(
+        session_id=sid,
+        tool_name="internal_http",
+        command=["internal_http", "http://192.168.1.10"],
+        target="http://192.168.1.10",
+        approval_status="approved",
+        exit_code=0,
+        stdout='{"status_code": 200}',
+        duration_ms=42,
+    )
+    mem.record_finding(
+        sid,
+        {
+            "title": "Missing CSP Header <script>alert(1)</script>",
+            "target_host": "192.168.1.10",
+            "affected_service": "http",
+            "port": "80/tcp",
+            "evidence": "Missing headers: content-security-policy",
+            "severity": "MEDIUM",
+            "confidence": "High",
+            "classification": "Confirmed vulnerability",
+            "technical_explanation": "CSP header absent.",
+            "potential_impact": "Weakened XSS defense.",
+            "attack_surface": "http://192.168.1.10",
+            "false_positive_notes": "None",
+            "remediation": "Add Content-Security-Policy header.",
+            "verification_steps": "Re-check HTTP response headers.",
+            "source_reference": "Direct HTTP observation",
+            "retrieved_at": "2026-12-25T00:00:00Z",
+        },
+    )
+    return mem.get_session_context(sid)
+
+
+def test_markdown_json_html_report_generation(tmp_path) -> None:
+    ctx = _sample_context(tmp_path)
+
+    md_file = generate_markdown_report(ctx, tmp_path / "out.md")
+    json_file = generate_json_report(ctx, tmp_path / "out.json")
+    html_file = generate_html_report(ctx, tmp_path / "out.html")
+
+    md_text = md_file.read_text(encoding="utf-8")
+    assert "## 1. Executive Summary" in md_text
+    assert "## 13. Assessment Timestamp" in md_text
+    assert "Missing CSP Header" in md_text
+
+    json_data = json.loads(json_file.read_text(encoding="utf-8"))
+    assert json_data["overall_risk"] == "MEDIUM"
+    assert len(json_data["findings"]) == 1
+
+    html_text = html_file.read_text(encoding="utf-8")
+    assert "<script>alert(1)</script>" not in html_text
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_text
+
+
+def test_cli_config_and_history_commands(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("ALPHA_HUNTER_DB", str(tmp_path / "cli.db"))
+    monkeypatch.setenv("ALPHA_HUNTER_REPORTS_DIR", str(tmp_path / "reports"))
+    monkeypatch.setenv("ALPHA_HUNTER_LOGS_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaSuperSecretCliTestKey9999")
+
+    runner = CliRunner()
+    res_cfg = runner.invoke(main.app, ["config"])
+    assert res_cfg.exit_code == 0
+    assert "AIzaSuperSecretCliTestKey9999" not in res_cfg.stdout
+    assert "AIza" in res_cfg.stdout
+
+    res_hist = runner.invoke(main.app, ["history", "--latest"])
+    assert res_hist.exit_code == 0
+
+    res_oneshot = runner.invoke(main.app, ["Find open ports on my lab machine"], input="n\n")
+    assert res_oneshot.exit_code == 0
+    assert "Clarification Needed" in res_oneshot.stdout
+

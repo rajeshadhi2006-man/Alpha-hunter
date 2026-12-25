@@ -1,0 +1,290 @@
+"""Tests for AI engine, approval workflow, memory isolation, CVE checks, and agent orchestration."""
+
+from __future__ import annotations
+
+import logging
+from io import StringIO
+from unittest.mock import MagicMock, patch
+
+from rich.console import Console
+
+from analysis.cve_intelligence import CVEIntelligenceClient, CVERecord
+from analysis.evidence import EvidenceBundle
+from analysis.finding_engine import FindingEngine
+from core.agent import AlphaHunterAgent
+from core.ai_engine import AIEngine, InvestigationPlan, PlannedStep, TaskIntent
+from core.approval import ApprovalManager
+from core.command_validator import CommandValidator
+from core.config import AppConfig, SecretRedactingFilter, mask_secret
+from core.memory import MemoryManager
+from core.provider_manager import ProviderManager
+from core.scope_manager import ScopeManager
+from core.session import InvestigationSession
+from database.models import DatabaseManager
+from providers.base import AIProvider
+from tools.registry import ToolRegistry
+from ui.prompts import TerminalPrompter
+
+
+def test_secret_masking_and_log_redaction() -> None:
+    secret = "AIzaSySecretKeyForUnitTesting123456"
+    assert secret not in mask_secret(secret)
+
+    flt = SecretRedactingFilter([secret])
+    rec = logging.LogRecord("test", logging.INFO, "", 0, f"Using key {secret}", (), None)
+    flt.filter(rec)
+    assert secret not in rec.msg
+    assert "[REDACTED_CREDENTIAL]" in rec.msg
+
+
+def test_memory_session_isolation_and_secret_scrubbing(tmp_path) -> None:
+    db = DatabaseManager(tmp_path / "test.db")
+    assert db.health_check() is True
+
+    secret = "sk-testsecretkey9999999999"
+    mem = MemoryManager(db, secrets=[secret])
+
+    s1 = mem.create_session("Lab Scan 1", target="192.168.1.10", scope=["192.168.1.10"])
+    s2 = mem.create_session("Web Scan 2", target="https://lab.local", scope=["https://lab.local"])
+
+    mem.add_prompt(s1, f"Scan 192.168.1.10 with key {secret}")
+    mem.add_prompt(s2, "Check headers on https://lab.local")
+
+    ctx1 = mem.get_session_context(s1)
+    ctx2 = mem.get_session_context(s2)
+    assert len(ctx1["prompts"]) == 1
+    assert len(ctx2["prompts"]) == 1
+    assert secret not in ctx1["prompts"][0]["user_prompt"]
+    assert "[REDACTED_CREDENTIAL]" in ctx1["prompts"][0]["user_prompt"]
+    assert ctx2["session"]["target"] == "https://lab.local"
+
+
+def test_ai_engine_task_classification_never_uses_nmap_for_non_network(tmp_path) -> None:
+    cfg = AppConfig(db_path=tmp_path / "a.db", reports_dir=tmp_path / "reports", logs_dir=tmp_path / "logs")
+    pm = ProviderManager(cfg)
+    ai = AIEngine(pm)
+
+    log_intent = ai.understand_prompt("Investigate suspicious authentication logs in logs/auth.log")
+    assert log_intent.task_category == "soc"
+    log_plan = ai.build_plan(log_intent, ["nmap", "internal_log_parser"])
+    assert all(s.tool_name != "nmap" for s in log_plan.steps)
+
+    pcap_intent = ai.understand_prompt("Analyze this PCAP file capture.pcap")
+    assert pcap_intent.task_category == "forensics"
+    pcap_plan = ai.build_plan(pcap_intent, ["nmap", "tshark"])
+    assert pcap_plan.steps[0].tool_name == "tshark"
+
+    stego_intent = ai.understand_prompt("Check this image photo.png for hidden information")
+    assert stego_intent.task_category == "stego"
+    stego_plan = ai.build_plan(stego_intent, ["nmap", "exiftool"])
+    assert stego_plan.steps[0].tool_name == "exiftool"
+
+    elf_intent = ai.understand_prompt("Analyze this ELF binary sample.elf")
+    assert elf_intent.task_category == "reverse"
+    elf_plan = ai.build_plan(elf_intent, ["nmap", "readelf"])
+    assert elf_plan.steps[0].tool_name == "readelf"
+
+    tanglish_intent = ai.understand_prompt("Tanglish la explain pannu: 192.168.1.10 open ports scan")
+    assert tanglish_intent.language == "tanglish"
+    assert tanglish_intent.tanglish_summary != ""
+
+
+def test_mocked_live_ai_provider_integration(tmp_path) -> None:
+    cfg = AppConfig(
+        gemini_api_key="AIzaFakeKeyForMockTest12345",
+        db_path=tmp_path / "a.db",
+        reports_dir=tmp_path / "reports",
+        logs_dir=tmp_path / "logs",
+    )
+    pm = ProviderManager(cfg)
+    mock_provider = MagicMock(spec=AIProvider)
+    mock_provider.check_connectivity.return_value = (True, "Connected")
+    mock_provider.generate_structured.return_value = TaskIntent(
+        objective="Scan lab host",
+        task_category="network",
+        targets=["192.168.1.10"],
+        language="english",
+        summary="Network scan requested",
+    )
+    pm._provider = mock_provider
+
+    ai = AIEngine(pm)
+    intent = ai.understand_prompt("Find open ports on 192.168.1.10")
+    assert intent.task_category == "network"
+    assert intent.targets == ["192.168.1.10"]
+    mock_provider.generate_structured.assert_called_once()
+
+
+def test_approval_workflow_explain_modify_approve(tmp_path) -> None:
+    console = Console(file=StringIO(), force_terminal=False)
+    prompter = TerminalPrompter(console)
+    scope = ScopeManager(pre_authorized=["192.168.1.10"])
+    validator = CommandValidator(scope)
+
+    # Sequence: 3 (Explain) -> 4 (Modify) -> new args -> 1 (Approve)
+    inputs = iter(["3", "4", "-sV -p 22,80 192.168.1.10", "1"])
+    mgr = ApprovalManager(console, prompter, validator, input_fn=lambda: next(inputs))
+
+    decision = mgr.request_approval(
+        tool_name="nmap",
+        arguments=["-sV", "--top-ports", "100", "192.168.1.10"],
+        target="192.168.1.10",
+        purpose="Service discovery",
+        explanation="Checks open ports and banners.",
+    )
+    assert decision.status == "approved"
+    assert decision.arguments == ["-sV", "-p", "22,80", "192.168.1.10"]
+
+
+def test_finding_engine_and_cve_validation() -> None:
+    client = CVEIntelligenceClient()
+    assert client.is_valid_cve_id("CVE-2024-1234") is True
+    assert client.is_valid_cve_id("NOT-A-CVE") is False
+
+    # Banner-only Nmap port does NOT fabricate a confirmed CVE
+    bundle = EvidenceBundle(
+        tool_name="nmap",
+        target="192.168.1.10",
+        command=["nmap", "-sV", "192.168.1.10"],
+        executed=True,
+        exit_code=0,
+        parsed={
+            "open_ports": [
+                {"port": "22", "protocol": "tcp", "state": "open", "service": "ssh", "version": "OpenSSH 8.9"},
+                {"port": "23", "protocol": "tcp", "state": "open", "service": "telnet", "version": "Linux telnetd"},
+            ]
+        },
+        raw_stdout_excerpt="22/tcp open ssh\n23/tcp open telnet",
+        raw_stderr_excerpt="",
+    )
+    engine = FindingEngine(cve_client=client)
+    findings = engine.build_findings(bundle, verify_cves_online=False)
+    assert len(findings) == 2
+    assert findings[0]["severity"] == "MEDIUM"  # Telnet cleartext
+    assert findings[0]["classification"] == "Potential vulnerability"
+    assert findings[1]["classification"] == "Informational observation"
+    assert findings[1]["cve"] == ""
+
+
+def test_end_to_end_agent_with_real_log_file_and_followup(tmp_path) -> None:
+    log_file = tmp_path / "auth.log"
+    lines = [
+        f"Dec 25 10:00:{i:02d} lab sshd[10]: Failed password for invalid user root from 192.168.1.77 port 5000{i} ssh2"
+        for i in range(10)
+    ]
+    log_file.write_text("\n".join(lines), encoding="utf-8")
+
+    cfg = AppConfig(
+        db_path=tmp_path / "agent.db",
+        reports_dir=tmp_path / "reports",
+        logs_dir=tmp_path / "logs",
+    )
+    cfg.ensure_directories()
+    db = DatabaseManager(cfg.db_path)
+    mem = MemoryManager(db)
+    session = InvestigationSession.start_new(mem, "End-to-End Log Test")
+    console = Console(file=StringIO(), force_terminal=False)
+    prompter = TerminalPrompter(console)
+    pm = ProviderManager(cfg)
+    registry = ToolRegistry()
+
+    agent = AlphaHunterAgent(
+        config=cfg,
+        console=console,
+        prompter=prompter,
+        session=session,
+        provider_manager=pm,
+        registry=registry,
+        approval_input_fn=lambda: "1",
+        scope_confirm_fn=lambda target: True,
+    )
+
+    res = agent.handle_prompt(f"Investigate suspicious authentication logs in {log_file}", auto_report=True)
+    assert res["status"] == "completed"
+    assert len(res["findings"]) == 1
+    assert res["findings"][0]["severity"] == "MEDIUM"
+    assert len(res["reports"]) == 3
+
+    # Follow-up question uses isolated session memory
+    followup = agent.handle_prompt("Explain the highest-severity finding.")
+    assert followup["status"] == "answered"
+    assert "Suspicious Failed Authentication Activity" in followup["answer"]
+
+
+def test_provider_switching_and_dynamic_followup_planning(tmp_path) -> None:
+    from core.planner import InvestigationPlanner
+
+    cfg = AppConfig(
+        gemini_api_key="AIzaFakeKey123456",
+        openai_api_key="sk-FakeOpenAIKey123456",
+        anthropic_api_key="sk-ant-FakeAnthropic123456",
+        db_path=tmp_path / "p.db",
+        reports_dir=tmp_path / "reports",
+        logs_dir=tmp_path / "logs",
+    )
+    pm = ProviderManager(cfg)
+    assert pm.get_provider().name == "gemini"
+    assert pm.switch_provider("openai", "gpt-4o").name == "openai"
+    assert cfg.ai_model == "gpt-4o"
+    assert pm.switch_provider("anthropic").name == "anthropic"
+
+    planner = InvestigationPlanner(AIEngine(pm), ToolRegistry())
+    followups = planner.create_followup_steps(
+        tool_name="nmap",
+        target="192.168.1.10",
+        parsed_evidence={"open_ports": [{"port": "80", "protocol": "tcp", "state": "open", "service": "http", "version": ""}]},
+    )
+    assert any(step.tool_name == "internal_http" and "192.168.1.10:80" in step.arguments[0] for step in followups)
+
+
+def test_cve_nvd_lookup_mocked_and_approval_reject_cancel() -> None:
+    class FakeNvdResp:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {
+                "vulnerabilities": [
+                    {
+                        "cve": {
+                            "descriptions": [{"lang": "en", "value": "Sample verified NVD issue"}],
+                            "metrics": {
+                                "cvssMetricV31": [
+                                    {"cvssData": {"baseScore": 8.1, "baseSeverity": "HIGH"}}
+                                ]
+                            },
+                        }
+                    }
+                ]
+            }
+
+    class FakeHttpClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, *args, **kwargs):
+            return FakeNvdResp()
+
+    with patch("analysis.cve_intelligence.httpx.Client", FakeHttpClient):
+        client = CVEIntelligenceClient()
+        rec = client.lookup_cve("CVE-2024-5678")
+        assert rec is not None
+        assert rec.cvss_score == "8.1"
+        assert rec.severity == "HIGH"
+        assert "nvd.nist.gov" in rec.source_reference
+
+    console = Console(file=StringIO(), force_terminal=False)
+    prompter = TerminalPrompter(console)
+    validator = CommandValidator(ScopeManager(pre_authorized=["192.168.1.10"]))
+    mgr_reject = ApprovalManager(console, prompter, validator, input_fn=lambda: "2")
+    assert mgr_reject.request_approval("nmap", ["-sV", "192.168.1.10"], "192.168.1.10", "Test", "Test").status == "rejected"
+
+    mgr_cancel = ApprovalManager(console, prompter, validator, input_fn=lambda: "5")
+    assert mgr_cancel.request_approval("nmap", ["-sV", "192.168.1.10"], "192.168.1.10", "Test", "Test").status == "cancelled"
+
