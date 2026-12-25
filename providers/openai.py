@@ -18,10 +18,12 @@ class OpenAIProvider(AIProvider):
 
     name = "openai"
 
+    DEFAULT_BASE_URL = "https://api.openai.com/v1"
+
     def __init__(self, api_key: str, model: str = "gpt-4o-mini", base_url: str = "") -> None:
         self._api_key = api_key.strip()
         self.model = model
-        self._base_url = base_url.strip() or None
+        self._base_url = base_url.strip() or self.DEFAULT_BASE_URL
         self._client = None
 
     def _get_client(self):
@@ -53,13 +55,16 @@ class OpenAIProvider(AIProvider):
 
     def _call_with_retry(self, fn):
         last_exc: Exception | None = None
-        for attempt in range(3):
+        for attempt in range(2):
             try:
                 return fn()
             except Exception as exc:
                 last_exc = exc
-                if "429" in str(exc) or "rate" in str(exc).lower():
-                    time.sleep(1.5 * (attempt + 1))
+                lower = str(exc).lower()
+                if any(k in lower for k in ("insufficient_quota", "no credits", "billing")):
+                    break
+                if "429" in lower or "rate" in lower:
+                    time.sleep(1.0 * (attempt + 1))
                     continue
                 break
         msg = str(last_exc or "Unknown OpenAI error").replace(self._api_key, "[REDACTED]")
