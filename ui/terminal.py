@@ -89,7 +89,8 @@ def build_runtime(config: AppConfig, console: Console) -> tuple[
 def run_interactive_session(config: AppConfig, console: Console) -> None:
     """Start the unified interactive ALPHA HUNTER terminal session."""
     db, memory, provider_manager, registry, prompter = build_runtime(config, console)
-    diag = collect_diagnostics(config, db, provider_manager, registry, check_remote_ai=True)
+    with console.status("[bold cyan]Initializing ALPHA HUNTER diagnostics...[/bold cyan]"):
+        diag = collect_diagnostics(config, db, provider_manager, registry, check_remote_ai=True)
     render_banner(console, diag)
 
     session = InvestigationSession.start_new(

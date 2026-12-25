@@ -22,22 +22,31 @@ class GeminiProvider(AIProvider):
         self.model = model
         self._client = None
 
-    def _get_client(self):
+    def _get_client(self, timeout_ms: int = 30000):
         if not self._api_key:
             raise ProviderError("GEMINI_API_KEY is not configured.")
         if self._client is None:
             from google import genai
+            from google.genai import types
 
-            self._client = genai.Client(api_key=self._api_key)
+            self._client = genai.Client(
+                api_key=self._api_key,
+                http_options=types.HttpOptions(timeout=timeout_ms),
+            )
         return self._client
 
     def check_connectivity(self) -> tuple[bool, str]:
         if not self._api_key:
             return False, "GEMINI_API_KEY not set"
         try:
-            client = self._get_client()
-            # Lightweight model metadata check without heavy generation
-            client.models.get(model=self.model)
+            from google import genai
+            from google.genai import types
+
+            probe_client = genai.Client(
+                api_key=self._api_key,
+                http_options=types.HttpOptions(timeout=5000),
+            )
+            probe_client.models.get(model=self.model)
             return True, "Connected"
         except Exception as exc:
             msg = str(exc)

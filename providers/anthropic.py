@@ -36,8 +36,10 @@ class AnthropicProvider(AIProvider):
         if not self._api_key:
             return False, "ANTHROPIC_API_KEY not set"
         try:
-            client = self._get_client()
-            client.models.list(limit=1)
+            from anthropic import Anthropic
+
+            probe = Anthropic(api_key=self._api_key, timeout=5.0)
+            probe.models.list(limit=1)
             return True, "Connected"
         except Exception as exc:
             msg = str(exc).replace(self._api_key, "[REDACTED]")

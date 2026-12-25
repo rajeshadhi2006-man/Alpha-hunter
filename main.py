@@ -119,7 +119,8 @@ def doctor() -> None:
     cfg = load_config()
     setup_logging(cfg)
     db, _, provider_manager, registry, _ = build_runtime(cfg, console)
-    diag = collect_diagnostics(cfg, db, provider_manager, registry, check_remote_ai=True)
+    with console.status("[bold cyan]Checking AI connectivity and local security tools...[/bold cyan]"):
+        diag = collect_diagnostics(cfg, db, provider_manager, registry, check_remote_ai=True)
     render_banner(console, diag)
     _print_tools_table(console, registry)
 

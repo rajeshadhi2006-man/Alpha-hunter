@@ -36,8 +36,10 @@ class OpenAIProvider(AIProvider):
         if not self._api_key:
             return False, "OPENAI_API_KEY not set"
         try:
-            client = self._get_client()
-            client.models.retrieve(self.model)
+            from openai import OpenAI
+
+            probe = OpenAI(api_key=self._api_key, timeout=5.0)
+            probe.models.retrieve(self.model)
             return True, "Connected"
         except Exception as exc:
             msg = str(exc).replace(self._api_key, "[REDACTED]")
