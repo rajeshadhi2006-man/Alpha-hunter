@@ -329,3 +329,31 @@ def test_gemini_deprecated_model_auto_fallback() -> None:
     assert provider.model == RECOMMENDED_GEMINI_MODEL
     assert calls == ["gemini-2.5-flash", RECOMMENDED_GEMINI_MODEL]
 
+
+def test_gemini_503_failover_to_backup_model() -> None:
+    from providers.gemini import BACKUP_GEMINI_MODEL, GeminiProvider, RECOMMENDED_GEMINI_MODEL
+
+    provider = GeminiProvider(api_key="AIzaFakeTestKey123456", model=RECOMMENDED_GEMINI_MODEL)
+    calls: list[str] = []
+
+    class FakeModels:
+        @staticmethod
+        def generate_content(model, **kwargs):
+            calls.append(model)
+            if model == RECOMMENDED_GEMINI_MODEL:
+                raise RuntimeError("503 UNAVAILABLE: This model is currently experiencing high demand.")
+
+            class FakeResp:
+                text = "Recovered"
+
+            return FakeResp()
+
+    class FakeClient:
+        models = FakeModels()
+
+    provider._client = FakeClient()
+    out = provider.generate_text("sys", "hi")
+    assert out == "Recovered"
+    assert provider.model == BACKUP_GEMINI_MODEL
+    assert calls == [RECOMMENDED_GEMINI_MODEL, BACKUP_GEMINI_MODEL]
+

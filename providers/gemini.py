@@ -13,6 +13,7 @@ from providers.base import AIProvider, ProviderError, extract_json_object
 T = TypeVar("T", bound=BaseModel)
 logger = logging.getLogger("alpha_hunter.gemini")
 RECOMMENDED_GEMINI_MODEL = "gemini-3.5-flash-lite"
+BACKUP_GEMINI_MODEL = "gemini-3.5-flash"
 
 
 class GeminiProvider(AIProvider):
@@ -25,7 +26,7 @@ class GeminiProvider(AIProvider):
         self.model = model
         self._client = None
 
-    def _get_client(self, timeout_ms: int = 20000):
+    def _get_client(self, timeout_ms: int = 15000):
         if not self._api_key:
             raise ProviderError("GEMINI_API_KEY is not configured.")
         if self._client is None:
@@ -34,7 +35,10 @@ class GeminiProvider(AIProvider):
 
             self._client = genai.Client(
                 api_key=self._api_key,
-                http_options=types.HttpOptions(timeout=timeout_ms),
+                http_options=types.HttpOptions(
+                    timeout=timeout_ms,
+                    retry_options=types.HttpRetryOptions(attempts=1),
+                ),
             )
         return self._client
 
@@ -47,7 +51,10 @@ class GeminiProvider(AIProvider):
 
             probe_client = genai.Client(
                 api_key=self._api_key,
-                http_options=types.HttpOptions(timeout=10000),
+                http_options=types.HttpOptions(
+                    timeout=10000,
+                    retry_options=types.HttpRetryOptions(attempts=1),
+                ),
             )
             try:
                 probe_client.models.generate_content(
@@ -82,7 +89,7 @@ class GeminiProvider(AIProvider):
 
     def _call_with_retry(self, fn):
         last_exc: Exception | None = None
-        for attempt in range(3):
+        for attempt in range(2):
             try:
                 return fn()
             except Exception as exc:
@@ -92,8 +99,11 @@ class GeminiProvider(AIProvider):
                     self.model = RECOMMENDED_GEMINI_MODEL
                     continue
                 lower = str(exc).lower()
-                if any(k in lower for k in ("429", "503", "unavailable", "resource_exhausted", "rate")):
-                    time.sleep(1.0 * (attempt + 1))
+                if any(k in lower for k in ("503", "unavailable", "429", "resource_exhausted", "rate")):
+                    if self.model == RECOMMENDED_GEMINI_MODEL:
+                        logger.warning("Model '%s' busy; failing over to '%s'.", self.model, BACKUP_GEMINI_MODEL)
+                        self.model = BACKUP_GEMINI_MODEL
+                    time.sleep(0.5)
                     continue
                 break
         err_msg = str(last_exc or "Unknown Gemini error")

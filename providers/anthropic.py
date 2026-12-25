@@ -29,7 +29,7 @@ class AnthropicProvider(AIProvider):
         if self._client is None:
             from anthropic import Anthropic
 
-            self._client = Anthropic(api_key=self._api_key)
+            self._client = Anthropic(api_key=self._api_key, timeout=15.0, max_retries=1)
         return self._client
 
     def check_connectivity(self) -> tuple[bool, str]:
