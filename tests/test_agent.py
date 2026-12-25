@@ -301,3 +301,31 @@ def test_dotenv_discovery_from_explicit_or_cwd(tmp_path, monkeypatch) -> None:
     assert cfg.ai_provider == "openai"
     assert cfg.has_active_api_key("openai") is True
 
+
+def test_gemini_deprecated_model_auto_fallback() -> None:
+    from providers.gemini import GeminiProvider, RECOMMENDED_GEMINI_MODEL
+
+    provider = GeminiProvider(api_key="AIzaFakeTestKey123456", model="gemini-2.5-flash")
+    calls: list[str] = []
+
+    class FakeModels:
+        @staticmethod
+        def generate_content(model, **kwargs):
+            calls.append(model)
+            if model == "gemini-2.5-flash":
+                raise RuntimeError("404 NOT_FOUND: This model models/gemini-2.5-flash is no longer available to new users.")
+
+            class FakeResp:
+                text = "OK"
+
+            return FakeResp()
+
+    class FakeClient:
+        models = FakeModels()
+
+    provider._client = FakeClient()
+    out = provider.generate_text("sys", "hi")
+    assert out == "OK"
+    assert provider.model == RECOMMENDED_GEMINI_MODEL
+    assert calls == ["gemini-2.5-flash", RECOMMENDED_GEMINI_MODEL]
+

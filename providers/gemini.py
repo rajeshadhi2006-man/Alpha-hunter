@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from typing import TypeVar
 
@@ -10,6 +11,8 @@ from pydantic import BaseModel, ValidationError
 from providers.base import AIProvider, ProviderError, extract_json_object
 
 T = TypeVar("T", bound=BaseModel)
+logger = logging.getLogger("alpha_hunter.gemini")
+RECOMMENDED_GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 
 class GeminiProvider(AIProvider):
@@ -17,12 +20,12 @@ class GeminiProvider(AIProvider):
 
     name = "gemini"
 
-    def __init__(self, api_key: str, model: str = "gemini-2.5-flash") -> None:
+    def __init__(self, api_key: str, model: str = RECOMMENDED_GEMINI_MODEL) -> None:
         self._api_key = api_key.strip()
         self.model = model
         self._client = None
 
-    def _get_client(self, timeout_ms: int = 30000):
+    def _get_client(self, timeout_ms: int = 20000):
         if not self._api_key:
             raise ProviderError("GEMINI_API_KEY is not configured.")
         if self._client is None:
@@ -44,15 +47,38 @@ class GeminiProvider(AIProvider):
 
             probe_client = genai.Client(
                 api_key=self._api_key,
-                http_options=types.HttpOptions(timeout=5000),
+                http_options=types.HttpOptions(timeout=10000),
             )
-            probe_client.models.get(model=self.model)
+            try:
+                probe_client.models.generate_content(
+                    model=self.model,
+                    contents="Reply with OK.",
+                    config=types.GenerateContentConfig(max_output_tokens=4, temperature=0.0),
+                )
+            except Exception as exc:
+                if self._is_model_unavailable(exc) and self.model != RECOMMENDED_GEMINI_MODEL:
+                    logger.warning("Model '%s' unavailable; switching to '%s'.", self.model, RECOMMENDED_GEMINI_MODEL)
+                    self.model = RECOMMENDED_GEMINI_MODEL
+                    probe_client.models.generate_content(
+                        model=self.model,
+                        contents="Reply with OK.",
+                        config=types.GenerateContentConfig(max_output_tokens=4, temperature=0.0),
+                    )
+                else:
+                    raise
             return True, "Connected"
         except Exception as exc:
             msg = str(exc)
             if self._api_key in msg:
                 msg = msg.replace(self._api_key, "[REDACTED]")
             return False, f"Connection error: {msg[:120]}"
+
+    @staticmethod
+    def _is_model_unavailable(exc: Exception) -> bool:
+        lower = str(exc).lower()
+        return ("404" in lower or "not_found" in lower) and (
+            "no longer available" in lower or "not found" in lower or "deprecated" in lower
+        )
 
     def _call_with_retry(self, fn):
         last_exc: Exception | None = None
@@ -61,9 +87,13 @@ class GeminiProvider(AIProvider):
                 return fn()
             except Exception as exc:
                 last_exc = exc
+                if self._is_model_unavailable(exc) and self.model != RECOMMENDED_GEMINI_MODEL:
+                    logger.warning("Model '%s' returned 404; retrying with '%s'.", self.model, RECOMMENDED_GEMINI_MODEL)
+                    self.model = RECOMMENDED_GEMINI_MODEL
+                    continue
                 lower = str(exc).lower()
-                if "429" in lower or "resource_exhausted" in lower or "rate" in lower:
-                    time.sleep(1.5 * (attempt + 1))
+                if any(k in lower for k in ("429", "503", "unavailable", "resource_exhausted", "rate")):
+                    time.sleep(1.0 * (attempt + 1))
                     continue
                 break
         err_msg = str(last_exc or "Unknown Gemini error")

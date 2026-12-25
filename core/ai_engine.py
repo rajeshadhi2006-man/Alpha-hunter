@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import logging
 import re
 from typing import Any, Literal
 
@@ -10,6 +11,8 @@ from pydantic import BaseModel, Field
 
 from core.provider_manager import ProviderManager
 from providers.base import ProviderError
+
+logger = logging.getLogger("alpha_hunter.ai_engine")
 
 
 class TaskIntent(BaseModel):
@@ -132,12 +135,14 @@ class AIEngine:
     def __init__(self, provider_manager: ProviderManager, default_language: str = "english") -> None:
         self.provider_manager = provider_manager
         self.default_language = default_language
+        self.last_error: str | None = None
 
     def _has_live_ai(self) -> bool:
         return self.provider_manager.config.has_active_api_key()
 
     def understand_prompt(self, user_prompt: str, session_context: dict[str, Any] | None = None) -> TaskIntent:
         """Classify task, extract targets, and detect missing details."""
+        self.last_error = None
         if self._has_live_ai():
             try:
                 provider = self.provider_manager.get_provider()
@@ -148,8 +153,9 @@ class AIEngine:
                     f"User request:\n{user_prompt}"
                 )
                 return provider.generate_structured(_SYSTEM_PROMPT, prompt, TaskIntent)
-            except ProviderError:
-                pass
+            except ProviderError as exc:
+                self.last_error = str(exc)
+                logger.warning("AI understand_prompt failed; using heuristic fallback: %s", exc)
 
         return self._heuristic_understand(user_prompt, session_context)
 
@@ -171,8 +177,9 @@ class AIEngine:
                     "Produce the next logical stage of investigation with concrete tool steps."
                 )
                 return provider.generate_structured(_SYSTEM_PROMPT, prompt, InvestigationPlan)
-            except ProviderError:
-                pass
+            except ProviderError as exc:
+                self.last_error = str(exc)
+                logger.warning("AI build_plan failed; using heuristic fallback: %s", exc)
 
         return self._heuristic_plan(intent, available_tools, session_context)
 
@@ -199,8 +206,9 @@ class AIEngine:
                     "Analyze ONLY the actual output above. Differentiate confirmed vs potential vs informational."
                 )
                 return provider.generate_structured(_SYSTEM_PROMPT, prompt, EvidenceAnalysisResult)
-            except ProviderError:
-                pass
+            except ProviderError as exc:
+                self.last_error = str(exc)
+                logger.warning("AI analyze_evidence failed; using heuristic fallback: %s", exc)
 
         return self._heuristic_analyze(tool_name, target, stdout, stderr)
 

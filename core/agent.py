@@ -76,7 +76,10 @@ class AlphaHunterAgent:
 
         # 1. Task understanding
         print_stage(self.console, "AI", "Understanding objective...")
-        intent = self.ai_engine.understand_prompt(prompt, ctx)
+        with self.console.status("[bold cyan]AI analyzing request...[/bold cyan]"):
+            intent = self.ai_engine.understand_prompt(prompt, ctx)
+        if self.ai_engine.last_error:
+            print_stage(self.console, "AI", f"Fallback active ({self.ai_engine.last_error})", style="yellow")
         self.session.memory.add_prompt(
             self.session.session_id,
             prompt,
@@ -97,12 +100,13 @@ class AlphaHunterAgent:
             paths = self.generate_reports()
             return {"status": "reported", "reports": [str(p) for p in paths]}
 
-        # Handle follow-up analytical questions on existing session context
-        if intent.task_category == "followup":
-            print_stage(self.console, "AI", "Analyzing session memory...")
-            answer = self.ai_engine.answer_followup(prompt, ctx)
-            print_info(self.console, "Investigation Analysis", answer)
-            return {"status": "answered", "answer": answer}
+        # Handle follow-up or general analytical questions without redundant planning round-trips
+        if intent.task_category == "followup" or (intent.task_category == "general" and not intent.targets):
+            print_stage(self.console, "AI", "Preparing analysis...")
+            with self.console.status("[bold cyan]AI preparing response...[/bold cyan]"):
+                answer = self.ai_engine.answer_followup(prompt, ctx)
+            print_info(self.console, "AI Guidance" if intent.task_category == "general" else "Investigation Analysis", answer)
+            return {"status": "answered" if intent.task_category == "followup" else "guidance", "answer": answer}
 
         # 2. Scope verification for extracted targets
         print_stage(self.console, "SECURITY", "Validating target scope...")
@@ -125,7 +129,8 @@ class AlphaHunterAgent:
         # 3. Planning & tool selection
         print_stage(self.console, "AI", "Planning investigation...")
         print_stage(self.console, "TOOLS", "Selecting suitable security tools...")
-        plan = self.planner.create_initial_plan(intent, ctx)
+        with self.console.status("[bold cyan]AI generating structured plan...[/bold cyan]"):
+            plan = self.planner.create_initial_plan(intent, ctx)
         self.session.memory.add_plan(
             self.session.session_id,
             plan.stage,
@@ -134,7 +139,8 @@ class AlphaHunterAgent:
         )
 
         if not plan.steps:
-            answer = self.ai_engine.answer_followup(prompt, ctx)
+            with self.console.status("[bold cyan]AI preparing response...[/bold cyan]"):
+                answer = self.ai_engine.answer_followup(prompt, ctx)
             print_info(self.console, "AI Guidance", answer)
             return {"status": "guidance", "answer": answer}
 
@@ -276,14 +282,15 @@ class AlphaHunterAgent:
 
         print_stage(self.console, "ANALYSIS", "Processing actual evidence...")
         evidence = collect_evidence(self.registry, result)
-        ai_analysis = self.ai_engine.analyze_evidence(
-            tool_name=decision.tool_name,
-            command=result.command,
-            target=decision.target,
-            stdout=result.stdout,
-            stderr=result.stderr,
-            session_context=self.session.context(),
-        )
+        with self.console.status("[bold cyan]AI analyzing captured evidence...[/bold cyan]"):
+            ai_analysis = self.ai_engine.analyze_evidence(
+                tool_name=decision.tool_name,
+                command=result.command,
+                target=decision.target,
+                stdout=result.stdout,
+                stderr=result.stderr,
+                session_context=self.session.context(),
+            )
         findings = self.finding_engine.build_findings(
             evidence=evidence,
             ai_analysis=ai_analysis,

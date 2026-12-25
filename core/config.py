@@ -16,7 +16,7 @@ SupportedProvider = Literal["gemini", "openai", "anthropic"]
 SupportedLanguage = Literal["english", "tanglish"]
 
 DEFAULT_MODELS: dict[str, str] = {
-    "gemini": "gemini-2.5-flash",
+    "gemini": "gemini-3.5-flash-lite",
     "openai": "gpt-4o-mini",
     "anthropic": "claude-3-5-sonnet-latest",
 }
@@ -53,7 +53,7 @@ class AppConfig(BaseModel):
     """Validated runtime configuration for ALPHA HUNTER."""
 
     ai_provider: SupportedProvider = "gemini"
-    ai_model: str = "gemini-2.5-flash"
+    ai_model: str = "gemini-3.5-flash-lite"
     gemini_api_key: str = ""
     openai_api_key: str = ""
     anthropic_api_key: str = ""
@@ -154,7 +154,7 @@ def load_config(env_path: Path | None = None, base_dir: Path | None = None) -> A
 
     provider = os.getenv("AI_PROVIDER", "gemini").strip().lower() or "gemini"
     raw_model = os.getenv("AI_MODEL", "").strip()
-    model = raw_model or DEFAULT_MODELS.get(provider, "gemini-2.5-flash")
+    model = raw_model or DEFAULT_MODELS.get(provider, "gemini-3.5-flash-lite")
 
     raw_targets = os.getenv("ALPHA_HUNTER_AUTHORIZED_TARGETS", "").strip()
     targets = [t.strip() for t in raw_targets.split(",") if t.strip()] if raw_targets else []

@@ -37,7 +37,9 @@ class ProviderManager:
         """Verify whether the active AI provider is configured and reachable."""
         try:
             provider = self.get_provider()
-            return provider.check_connectivity()
+            ok, detail = provider.check_connectivity()
+            self.config.ai_model = provider.model
+            return ok, detail
         except Exception as exc:
             return False, str(exc)
 
