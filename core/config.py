@@ -19,7 +19,7 @@ GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 
 DEFAULT_MODELS: dict[str, str] = {
     "gemini": "gemini-3.5-flash-lite",
-    "groq": "llama-3.3-70b-versatile",
+    "groq": "qwen/qwen3.8-27b",
     "openai": "gpt-4o-mini",
     "anthropic": "claude-3-5-sonnet-latest",
 }

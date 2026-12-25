@@ -47,13 +47,42 @@ class OpenAIProvider(AIProvider):
             )
         return self._client
 
+    GROQ_PREFERRED_MODELS = (
+        "qwen/qwen3.8-27b",
+        "openai/gpt-oss-20b",
+        "openai/gpt-oss-120b",
+        "llama-3.3-70b-versatile",
+        "llama-3.1-8b-instant",
+    )
+
+    def _pick_groq_fallback_model(self, client) -> str | None:
+        try:
+            available = {m.id for m in client.models.list().data}
+            for candidate in self.GROQ_PREFERRED_MODELS:
+                if candidate in available and candidate != self.model:
+                    return candidate
+        except Exception:
+            pass
+        return None
+
     def check_connectivity(self) -> tuple[bool, str]:
         if not self._api_key:
-            return False, "OPENAI_API_KEY not set"
+            return False, f"{self.name.upper()}_API_KEY not set"
         try:
             from openai import OpenAI
 
             probe = OpenAI(api_key=self._api_key, base_url=self._base_url, timeout=5.0)
+            if self.name == "groq" or "/" in self.model:
+                available = {m.id for m in probe.models.list().data}
+                if self.model not in available:
+                    for candidate in self.GROQ_PREFERRED_MODELS:
+                        if candidate in available:
+                            self.model = candidate
+                            break
+                    else:
+                        return False, f"Model '{self.model}' not available for this API key."
+                return True, "Connected"
+
             probe.models.retrieve(self.model)
             return True, "Connected"
         except Exception as exc:

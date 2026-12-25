@@ -42,7 +42,7 @@ if [ -t 0 ] && [ -f ".env" ] && ! grep -qE '^(GEMINI_API_KEY|GROQ_API_KEY|OPENAI
         case "$SELECTED_PROVIDER" in
             groq)
                 KEY_NAME="GROQ_API_KEY"
-                MODEL_NAME="llama-3.3-70b-versatile"
+                MODEL_NAME="qwen/qwen3.8-27b"
                 ;;
             openai)
                 KEY_NAME="OPENAI_API_KEY"

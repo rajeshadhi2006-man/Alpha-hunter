@@ -456,7 +456,7 @@ def test_groq_first_class_provider_and_redaction(tmp_path) -> None:
 
     cfg = AppConfig(
         ai_provider="groq",
-        ai_model="llama-3.3-70b-versatile",
+        ai_model="qwen/qwen3.8-27b",
         groq_api_key="gsk_fakegroqtestkey1234567890",
         db_path=tmp_path / "groq.db",
         reports_dir=tmp_path / "reports",
