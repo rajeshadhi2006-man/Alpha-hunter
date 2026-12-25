@@ -112,3 +112,16 @@ def test_cli_setup_command_saves_env(tmp_path, monkeypatch) -> None:
     assert "API Key Saved" in res.stdout
     assert "GEMINI_API_KEY=AIzaCliSetupKey123456" in (tmp_path / ".env").read_text(encoding="utf-8")
 
+
+def test_ai_reply_renders_bright_blue_ansi() -> None:
+    from io import StringIO
+    from rich.console import Console
+    from ui.display import print_ai_reply
+
+    buf = StringIO()
+    c = Console(file=buf, force_terminal=True, color_system="standard")
+    print_ai_reply(c, "AI Guidance", "Sample blue AI response")
+    out = buf.getvalue()
+    assert "Sample blue AI response" in out
+    assert "\x1b[94m" in out
+

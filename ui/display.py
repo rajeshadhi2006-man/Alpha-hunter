@@ -59,6 +59,17 @@ def print_info(console: Console, title: str, message: str) -> None:
     console.print(Panel(message, title=f"[bold cyan]{title}[/bold cyan]", border_style="cyan"))
 
 
+def print_ai_reply(console: Console, title: str, message: str) -> None:
+    """Render AI answers and analysis in blue font."""
+    console.print(
+        Panel(
+            Text(message, style="bright_blue"),
+            title=f"[bold bright_blue]{title}[/bold bright_blue]",
+            border_style="bright_blue",
+        )
+    )
+
+
 def print_key_value_table(console: Console, title: str, items: Mapping[str, str]) -> None:
     """Render a key-value table."""
     table = Table(title=title, show_header=True, header_style="bold cyan")

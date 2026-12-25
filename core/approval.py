@@ -9,7 +9,7 @@ from typing import Callable
 from rich.console import Console
 
 from core.command_validator import CommandValidator
-from ui.display import print_command_preview, print_error, print_info
+from ui.display import print_ai_reply, print_command_preview, print_error
 from ui.prompts import TerminalPrompter
 
 
@@ -79,7 +79,7 @@ class ApprovalManager:
                 return ApprovalDecision("rejected", tool_name, current_args, target)
 
             if choice in {"3", "e", "explain"}:
-                print_info(
+                print_ai_reply(
                     self.console,
                     f"Operation Explanation: {tool_name}",
                     f"{explanation}\n\nTarget Scope: {target or 'Local'}\nArguments: {' '.join(current_args)}",

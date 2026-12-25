@@ -24,7 +24,7 @@ from reporting.html_report import generate_html_report
 from reporting.json_report import generate_json_report
 from reporting.markdown_report import generate_markdown_report
 from tools.registry import ToolRegistry
-from ui.display import print_error, print_findings_table, print_info, print_stage
+from ui.display import print_ai_reply, print_error, print_findings_table, print_info, print_stage
 from ui.prompts import TerminalPrompter
 
 
@@ -97,7 +97,7 @@ class AlphaHunterAgent:
                 "- Investigate suspicious authentication logs in /var/log/auth.log\n"
                 "Type /help for session shortcuts."
             )
-            print_info(self.console, "ALPHA HUNTER", reply)
+            print_ai_reply(self.console, "ALPHA HUNTER", reply)
             return {"status": "greeting", "answer": reply}
 
         ctx = self.session.context()
@@ -116,11 +116,11 @@ class AlphaHunterAgent:
         )
 
         if intent.language == "tanglish" and intent.tanglish_summary:
-            print_info(self.console, "Objective (Tanglish)", intent.tanglish_summary)
+            print_ai_reply(self.console, "Objective (Tanglish)", intent.tanglish_summary)
 
         if intent.needs_clarification:
             msg = "\n".join(f"- {q}" for q in intent.clarifying_questions) or "Please clarify target and scope."
-            print_info(self.console, "Clarification Needed", msg)
+            print_ai_reply(self.console, "Clarification Needed", msg)
             return {"status": "needs_clarification", "questions": intent.clarifying_questions}
 
         # Handle reporting request
@@ -133,7 +133,7 @@ class AlphaHunterAgent:
             print_stage(self.console, "AI", "Preparing analysis...")
             with self.console.status("[bold cyan]AI preparing response...[/bold cyan]"):
                 answer = self.ai_engine.answer_followup(prompt, ctx)
-            print_info(self.console, "AI Guidance" if intent.task_category == "general" else "Investigation Analysis", answer)
+            print_ai_reply(self.console, "AI Guidance" if intent.task_category == "general" else "Investigation Analysis", answer)
             return {"status": "answered" if intent.task_category == "followup" else "guidance", "answer": answer}
 
         # 2. Scope verification for extracted targets
@@ -169,10 +169,10 @@ class AlphaHunterAgent:
         if not plan.steps:
             with self.console.status("[bold cyan]AI preparing response...[/bold cyan]"):
                 answer = self.ai_engine.answer_followup(prompt, ctx)
-            print_info(self.console, "AI Guidance", answer)
+            print_ai_reply(self.console, "AI Guidance", answer)
             return {"status": "guidance", "answer": answer}
 
-        print_info(
+        print_ai_reply(
             self.console,
             plan.stage,
             f"Strategy: {plan.strategy_summary}\nPlanned steps: {len(plan.steps)}",
@@ -327,7 +327,7 @@ class AlphaHunterAgent:
         for finding in findings:
             self.session.memory.record_finding(self.session.session_id, finding)
 
-        print_info(self.console, "Evidence Summary", ai_analysis.summary)
+        print_ai_reply(self.console, "Evidence Summary", ai_analysis.summary)
         followups = self.planner.create_followup_steps(
             tool_name=decision.tool_name,
             target=decision.target,
