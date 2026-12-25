@@ -130,11 +130,26 @@ class AppConfig(BaseModel):
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
 
+def _find_dotenv_file(root: Path, explicit_path: Path | None) -> Path | None:
+    """Locate .env in explicit path, cwd, ~/.config/alpha-hunter, or repo root."""
+    if explicit_path is not None:
+        return explicit_path if explicit_path.exists() else None
+    candidates = [
+        root / ".env",
+        Path.home() / ".config" / "alpha-hunter" / ".env",
+        Path(__file__).resolve().parent.parent / ".env",
+    ]
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    return None
+
+
 def load_config(env_path: Path | None = None, base_dir: Path | None = None) -> AppConfig:
     """Load and validate configuration from .env and environment variables."""
     root = base_dir or Path.cwd()
-    dotenv_file = env_path or (root / ".env")
-    if dotenv_file.exists():
+    dotenv_file = _find_dotenv_file(root, env_path)
+    if dotenv_file is not None:
         load_dotenv(dotenv_path=dotenv_file, override=False)
 
     provider = os.getenv("AI_PROVIDER", "gemini").strip().lower() or "gemini"

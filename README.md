@@ -25,17 +25,41 @@ ALPHA HUNTER is a unified, autonomous AI-powered cybersecurity CLI agent enginee
 - **Persistent Investigation Memory**: Isolated SQLite sessions storing prompts, plans, executions, outputs, findings, and generated reports.
 - **Multi-Format Reporting**: Exports Markdown, JSON, and HTML reports to `reports/`.
 
-## Installation (Kali Linux / Python 3.11+)
+## Installation on Kali Linux
+
+```bash
+git clone https://github.com/rajeshadhi2006-man/Alpha-hunter.git
+cd Alpha-hunter
+bash install_kali.sh
+```
+
+Then add your API key in `.env`:
+
+```bash
+nano .env
+# Set GEMINI_API_KEY=your_key_here
+```
+
+Verify installation and launch:
+
+```bash
+alpha-hunter doctor
+alpha-hunter
+```
+
+<details>
+<summary>Manual installation steps (PEP 668 virtual environment)</summary>
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
+pip install --upgrade pip setuptools wheel
 pip install -r requirements.txt
-pip install -e .
+pip install --no-build-isolation --no-deps -e .
 cp .env.example .env
 ```
 
-Edit `.env` and set your `GEMINI_API_KEY` (or `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`). Never commit `.env`.
+</details>
 
 ## Usage
 

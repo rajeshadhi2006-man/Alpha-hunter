@@ -288,3 +288,16 @@ def test_cve_nvd_lookup_mocked_and_approval_reject_cancel() -> None:
     mgr_cancel = ApprovalManager(console, prompter, validator, input_fn=lambda: "5")
     assert mgr_cancel.request_approval("nmap", ["-sV", "192.168.1.10"], "192.168.1.10", "Test", "Test").status == "cancelled"
 
+
+def test_dotenv_discovery_from_explicit_or_cwd(tmp_path, monkeypatch) -> None:
+    from core.config import load_config
+
+    monkeypatch.delenv("AI_PROVIDER", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    env_file = tmp_path / ".env"
+    env_file.write_text("AI_PROVIDER=openai\nOPENAI_API_KEY=sk-test-dotenv-123456\n", encoding="utf-8")
+
+    cfg = load_config(env_path=env_file, base_dir=tmp_path)
+    assert cfg.ai_provider == "openai"
+    assert cfg.has_active_api_key("openai") is True
+
