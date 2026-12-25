@@ -26,7 +26,7 @@ class GeminiProvider(AIProvider):
         self.model = model
         self._client = None
 
-    def _get_client(self, timeout_ms: int = 15000):
+    def _get_client(self, timeout_ms: int = 25000):
         if not self._api_key:
             raise ProviderError("GEMINI_API_KEY is not configured.")
         if self._client is None:
