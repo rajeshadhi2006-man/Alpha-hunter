@@ -26,7 +26,42 @@ echo "[*] Installing Python dependencies..."
 
 if [ ! -f ".env" ] && [ -f ".env.example" ]; then
     cp .env.example .env
-    echo "[+] Created .env from .env.example (add your GEMINI_API_KEY in .env)."
+    chmod 600 .env
+    echo "[+] Created .env from .env.example."
+fi
+
+# Prompt for API key in terminal if none is configured yet
+if [ -t 0 ] && [ -f ".env" ] && ! grep -qE '^(GEMINI_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY)=.+' .env; then
+    echo ""
+    echo "[?] No AI API key configured in .env yet."
+    read -rp "    Select provider [gemini/openai/anthropic] (default: gemini): " SELECTED_PROVIDER
+    SELECTED_PROVIDER="${SELECTED_PROVIDER:-gemini}"
+    read -rsp "    Paste API key for $SELECTED_PROVIDER (hidden, press Enter to skip): " INPUT_KEY
+    echo ""
+    if [ -n "$INPUT_KEY" ]; then
+        case "$SELECTED_PROVIDER" in
+            openai)
+                KEY_NAME="OPENAI_API_KEY"
+                MODEL_NAME="gpt-4o-mini"
+                ;;
+            anthropic)
+                KEY_NAME="ANTHROPIC_API_KEY"
+                MODEL_NAME="claude-3-5-sonnet-latest"
+                ;;
+            *)
+                SELECTED_PROVIDER="gemini"
+                KEY_NAME="GEMINI_API_KEY"
+                MODEL_NAME="gemini-3.5-flash-lite"
+                ;;
+        esac
+        sed -i "s|^AI_PROVIDER=.*|AI_PROVIDER=$SELECTED_PROVIDER|" .env
+        sed -i "s|^AI_MODEL=.*|AI_MODEL=$MODEL_NAME|" .env
+        sed -i "s|^${KEY_NAME}=.*|${KEY_NAME}=$INPUT_KEY|" .env
+        chmod 600 .env
+        echo "[+] API key saved safely to .env (chmod 600)."
+    else
+        echo "[!] Skipped. You can configure it anytime via: alpha-hunter setup"
+    fi
 fi
 
 mkdir -p "$HOME/.local/bin"
@@ -35,5 +70,6 @@ chmod +x "$REPO_DIR/.venv/bin/alpha-hunter"
 
 echo ""
 echo "[+] ALPHA HUNTER installation complete!"
+echo "[*] Configure key   : alpha-hunter setup"
 echo "[*] Run diagnostics : $REPO_DIR/.venv/bin/alpha-hunter doctor"
 echo "[*] Launch agent    : alpha-hunter  (ensure ~/.local/bin is in PATH or run: source .venv/bin/activate)"

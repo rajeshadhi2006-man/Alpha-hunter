@@ -93,3 +93,22 @@ def test_cli_config_and_history_commands(tmp_path, monkeypatch) -> None:
     assert res_oneshot.exit_code == 0
     assert "Clarification Needed" in res_oneshot.stdout
 
+
+def test_cli_setup_command_saves_env(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("ALPHA_HUNTER_DB", str(tmp_path / "setup.db"))
+    monkeypatch.setenv("ALPHA_HUNTER_REPORTS_DIR", str(tmp_path / "reports"))
+    monkeypatch.setenv("ALPHA_HUNTER_LOGS_DIR", str(tmp_path / "logs"))
+
+    runner = CliRunner()
+    # Provider: gemini, Model: default, API key: secret (connectivity check mocked)
+    with monkeypatch.context() as m:
+        m.setattr("core.provider_manager.ProviderManager.test_connectivity", lambda self: (True, "Connected"))
+        res = runner.invoke(main.app, ["setup"], input="gemini\n\nAIzaCliSetupKey123456\n")
+
+    assert res.exit_code == 0
+    assert "AIzaCliSetupKey123456" not in res.stdout
+    assert "API Key Saved" in res.stdout
+    assert "GEMINI_API_KEY=AIzaCliSetupKey123456" in (tmp_path / ".env").read_text(encoding="utf-8")
+

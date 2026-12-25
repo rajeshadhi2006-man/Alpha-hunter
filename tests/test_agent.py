@@ -391,3 +391,27 @@ def test_instant_greeting_fast_path_and_openai_base_url(tmp_path) -> None:
     mock_provider.generate_structured.assert_not_called()
     mock_provider.generate_text.assert_not_called()
 
+
+def test_save_env_settings_updates_and_preserves_comments(tmp_path, monkeypatch) -> None:
+    from core.config import load_config, save_env_settings
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("# Header comment\nAI_PROVIDER=gemini\nGEMINI_API_KEY=\nLOG_LEVEL=INFO\n", encoding="utf-8")
+
+    save_env_settings(
+        env_file,
+        {
+            "AI_PROVIDER": "gemini",
+            "AI_MODEL": "gemini-3.5-flash-lite",
+            "GEMINI_API_KEY": "AIzaSavedInEnvTest123456",
+        },
+    )
+    content = env_file.read_text(encoding="utf-8")
+    assert "# Header comment" in content
+    assert "LOG_LEVEL=INFO" in content
+    assert "GEMINI_API_KEY=AIzaSavedInEnvTest123456" in content
+
+    cfg = load_config(env_path=env_file, base_dir=tmp_path)
+    assert cfg.gemini_api_key == "AIzaSavedInEnvTest123456"
+    assert cfg.ai_model == "gemini-3.5-flash-lite"
+

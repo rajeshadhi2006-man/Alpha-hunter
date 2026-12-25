@@ -20,6 +20,7 @@ from ui.terminal import (
     _print_tools_table,
     build_runtime,
     collect_diagnostics,
+    configure_api_key_interactive,
     run_interactive_session,
     run_oneshot_prompt,
 )
@@ -130,6 +131,21 @@ def config() -> None:
     """Display validated configuration (with API credentials masked)."""
     cfg = load_config()
     print_key_value_table(console, "ALPHA HUNTER Configuration", cfg.safe_summary())
+
+
+@app.command()
+def setup() -> None:
+    """Interactively configure AI provider, model, and API key in local .env."""
+    cfg = load_config()
+    setup_logging(cfg)
+    _, _, provider_manager, _, prompter = build_runtime(cfg, console)
+    if configure_api_key_interactive(cfg, console, prompter, provider_manager):
+        with console.status("[bold cyan]Testing AI connectivity...[/bold cyan]"):
+            ok, detail = provider_manager.test_connectivity()
+        if ok:
+            print_info(console, "AI Ready", f"Connected ({cfg.ai_provider} / {cfg.ai_model})")
+        else:
+            print_error(console, "Connectivity Warning", detail)
 
 
 def cli_entry() -> None:

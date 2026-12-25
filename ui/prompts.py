@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import getpass
+
 from prompt_toolkit import PromptSession
 from prompt_toolkit.history import InMemoryHistory
 from rich.console import Console
@@ -28,6 +30,17 @@ class TerminalPrompter:
             except Exception:
                 pass
         return input(prompt_text)
+
+    def ask_secret(self, prompt_text: str = "Enter API key > ") -> str:
+        """Read a sensitive credential without echoing it to the terminal."""
+        if self._session is not None:
+            try:
+                return self._session.prompt(prompt_text, is_password=True)
+            except (EOFError, KeyboardInterrupt):
+                raise
+            except Exception:
+                pass
+        return getpass.getpass(prompt_text)
 
     def ask_approval_choice(self) -> str:
         """Prompt user for explicit execution approval decision."""

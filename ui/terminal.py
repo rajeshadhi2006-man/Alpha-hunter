@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from rich.console import Console
 from rich.table import Table
 
 from core.agent import AlphaHunterAgent
-from core.config import AppConfig, detect_kali_linux
+from core.config import DEFAULT_MODELS, AppConfig, detect_kali_linux, mask_secret, save_env_settings
 from core.memory import MemoryManager
 from core.provider_manager import ProviderManager
 from core.session import InvestigationSession
@@ -32,6 +34,7 @@ Built-in session shortcuts:
   /report              Export Markdown, JSON, and HTML reports
   /language <en|ta>    Switch explanation language (english / tanglish)
   /provider <name>     Switch AI provider (gemini / openai / anthropic)
+  /apikey              Configure or update your AI API key in .env
   /clear               Start a fresh investigation session
   /help                Show this help
   exit | quit          Exit ALPHA HUNTER
@@ -86,9 +89,76 @@ def build_runtime(config: AppConfig, console: Console) -> tuple[
     return db, memory, provider_manager, registry, prompter
 
 
+def configure_api_key_interactive(
+    config: AppConfig,
+    console: Console,
+    prompter: TerminalPrompter,
+    provider_manager: ProviderManager | None = None,
+) -> bool:
+    """Prompt the user in the terminal to save an API provider & key into .env."""
+    provider = prompter.ask(f"AI provider [gemini/openai/anthropic] ({config.ai_provider}) > ").strip().lower()
+    if not provider:
+        provider = config.ai_provider
+    if provider not in {"gemini", "openai", "anthropic"}:
+        print_error(console, "Unsupported Provider", "Choose gemini, openai, or anthropic.")
+        return False
+
+    default_model = DEFAULT_MODELS[provider]
+    model = prompter.ask(f"Model ({default_model}) > ").strip() or default_model
+    base_url = ""
+    if provider == "openai":
+        base_url = prompter.ask("OpenAI-compatible base URL (leave blank for OpenAI, or Groq/Ollama URL) > ").strip()
+
+    api_key = prompter.ask_secret(f"Enter {provider.upper()} API key (hidden) > ").strip()
+    if not api_key:
+        print_error(console, "No Key Entered", "API key was empty; .env was not modified.")
+        return False
+
+    key_env_name = {
+        "gemini": "GEMINI_API_KEY",
+        "openai": "OPENAI_API_KEY",
+        "anthropic": "ANTHROPIC_API_KEY",
+    }[provider]
+
+    updates = {
+        "AI_PROVIDER": provider,
+        "AI_MODEL": model,
+        key_env_name: api_key,
+    }
+    if provider == "openai":
+        updates["OPENAI_BASE_URL"] = base_url
+
+    env_target = config.base_dir / ".env"
+    save_env_settings(env_target, updates)
+
+    config.ai_provider = provider  # type: ignore[assignment]
+    config.ai_model = model
+    if provider == "gemini":
+        config.gemini_api_key = api_key
+    elif provider == "openai":
+        config.openai_api_key = api_key
+        config.openai_base_url = base_url
+    elif provider == "anthropic":
+        config.anthropic_api_key = api_key
+
+    if provider_manager is not None:
+        provider_manager.switch_provider(provider, model)
+
+    print_info(
+        console,
+        "API Key Saved",
+        f"Saved to {env_target}\nProvider: {provider} | Model: {model}\nKey: {mask_secret(api_key)}",
+    )
+    return True
+
+
 def run_interactive_session(config: AppConfig, console: Console) -> None:
     """Start the unified interactive ALPHA HUNTER terminal session."""
     db, memory, provider_manager, registry, prompter = build_runtime(config, console)
+    if not config.has_active_api_key():
+        ans = prompter.ask("No API key configured for active provider. Configure it now? [y/N] > ").strip().lower()
+        if ans in {"y", "yes"}:
+            configure_api_key_interactive(config, console, prompter, provider_manager)
     with console.status("[bold cyan]Initializing ALPHA HUNTER diagnostics...[/bold cyan]"):
         diag = collect_diagnostics(config, db, provider_manager, registry, check_remote_ai=True)
     render_banner(console, diag)
@@ -131,6 +201,15 @@ def run_interactive_session(config: AppConfig, console: Console) -> None:
             continue
         if raw.lower() == "/history":
             _print_history_table(console, memory)
+            continue
+        if raw.lower() == "/apikey":
+            if configure_api_key_interactive(config, console, prompter, provider_manager):
+                with console.status("[bold cyan]Verifying AI connectivity...[/bold cyan]"):
+                    ok, detail = provider_manager.test_connectivity()
+                if ok:
+                    print_info(console, "AI Connected", f"{config.ai_provider} / {config.ai_model}: {detail}")
+                else:
+                    print_error(console, "AI Connectivity Warning", detail)
             continue
         if raw.lower() == "/report":
             agent.generate_reports()

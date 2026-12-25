@@ -146,6 +146,42 @@ def _find_dotenv_file(root: Path, explicit_path: Path | None) -> Path | None:
     return None
 
 
+def save_env_settings(env_path: Path, updates: dict[str, str]) -> Path:
+    """Safely write or update key=value entries in a local .env file (0600 on POSIX)."""
+    existing_lines: list[str] = []
+    if env_path.exists():
+        existing_lines = env_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+
+    remaining = dict(updates)
+    new_lines: list[str] = []
+    for line in existing_lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in line:
+            new_lines.append(line)
+            continue
+        k = line.split("=", 1)[0].strip()
+        if k in remaining:
+            val = remaining.pop(k)
+            new_lines.append(f"{k}={val}")
+        else:
+            new_lines.append(line)
+
+    for k, val in remaining.items():
+        new_lines.append(f"{k}={val}")
+
+    env_path.parent.mkdir(parents=True, exist_ok=True)
+    env_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+    if os.name != "nt":
+        try:
+            os.chmod(env_path, 0o600)
+        except OSError:
+            pass
+
+    for k, val in updates.items():
+        os.environ[k] = val
+    return env_path
+
+
 def load_config(env_path: Path | None = None, base_dir: Path | None = None) -> AppConfig:
     """Load and validate configuration from .env and environment variables."""
     root = base_dir or Path.cwd()

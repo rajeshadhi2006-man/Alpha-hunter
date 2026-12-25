@@ -33,12 +33,13 @@ cd Alpha-hunter
 bash install_kali.sh
 ```
 
-Then add your API key in `.env`:
+Then configure your API key right in the terminal (if skipped during setup):
 
 ```bash
-nano .env
-# Set GEMINI_API_KEY=your_key_here
+alpha-hunter setup
 ```
+
+Or edit `.env` directly (`chmod 600 .env`). Never commit `.env`.
 
 Verify installation and launch:
 
