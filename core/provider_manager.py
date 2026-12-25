@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from core.config import DEFAULT_MODELS, AppConfig
+from core.config import DEFAULT_MODELS, GROQ_BASE_URL, AppConfig
 from providers.anthropic import AnthropicProvider
 from providers.base import AIProvider, ProviderError
 from providers.gemini import GeminiProvider
@@ -25,7 +25,7 @@ class ProviderManager:
     def switch_provider(self, provider_name: str, model: str | None = None) -> AIProvider:
         """Switch the active AI provider and optionally model at runtime."""
         normalized = provider_name.strip().lower()
-        if normalized not in {"gemini", "openai", "anthropic"}:
+        if normalized not in {"gemini", "groq", "openai", "anthropic"}:
             raise ProviderError(f"Unsupported AI provider: {provider_name}")
         target_model = model or DEFAULT_MODELS[normalized]
         self.config.ai_provider = normalized  # type: ignore[assignment]
@@ -46,6 +46,13 @@ class ProviderManager:
     def _build_provider(self, provider_name: str, model: str) -> AIProvider:
         if provider_name == "gemini":
             return GeminiProvider(api_key=self.config.gemini_api_key, model=model)
+        if provider_name == "groq":
+            return OpenAIProvider(
+                api_key=self.config.groq_api_key or self.config.openai_api_key,
+                model=model,
+                base_url=GROQ_BASE_URL,
+                provider_name="groq",
+            )
         if provider_name == "openai":
             return OpenAIProvider(
                 api_key=self.config.openai_api_key,

@@ -11,6 +11,7 @@ from database.models import DatabaseManager, utc_now_iso
 _SECRET_PATTERNS = [
     re.compile(r"AIza[0-9A-Za-z\-_]{20,}"),
     re.compile(r"AQ\.[0-9A-Za-z\-_]{16,}"),
+    re.compile(r"gsk_[0-9A-Za-z\-_]{16,}"),
     re.compile(r"sk-[A-Za-z0-9\-_]{16,}"),
     re.compile(r"sk-ant-[A-Za-z0-9\-_]{16,}"),
 ]

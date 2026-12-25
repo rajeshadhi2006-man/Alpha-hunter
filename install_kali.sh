@@ -31,15 +31,19 @@ if [ ! -f ".env" ] && [ -f ".env.example" ]; then
 fi
 
 # Prompt for API key in terminal if none is configured yet
-if [ -t 0 ] && [ -f ".env" ] && ! grep -qE '^(GEMINI_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY)=.+' .env; then
+if [ -t 0 ] && [ -f ".env" ] && ! grep -qE '^(GEMINI_API_KEY|GROQ_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY)=.+' .env; then
     echo ""
     echo "[?] No AI API key configured in .env yet."
-    read -rp "    Select provider [gemini/openai/anthropic] (default: gemini): " SELECTED_PROVIDER
+    read -rp "    Select provider [gemini/groq/openai/anthropic] (default: gemini): " SELECTED_PROVIDER
     SELECTED_PROVIDER="${SELECTED_PROVIDER:-gemini}"
     read -rsp "    Paste API key for $SELECTED_PROVIDER (hidden, press Enter to skip): " INPUT_KEY
     echo ""
     if [ -n "$INPUT_KEY" ]; then
         case "$SELECTED_PROVIDER" in
+            groq)
+                KEY_NAME="GROQ_API_KEY"
+                MODEL_NAME="llama-3.3-70b-versatile"
+                ;;
             openai)
                 KEY_NAME="OPENAI_API_KEY"
                 MODEL_NAME="gpt-4o-mini"

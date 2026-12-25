@@ -12,11 +12,14 @@ from typing import Literal
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field, field_validator
 
-SupportedProvider = Literal["gemini", "openai", "anthropic"]
+SupportedProvider = Literal["gemini", "groq", "openai", "anthropic"]
 SupportedLanguage = Literal["english", "tanglish"]
+
+GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 
 DEFAULT_MODELS: dict[str, str] = {
     "gemini": "gemini-3.5-flash-lite",
+    "groq": "llama-3.3-70b-versatile",
     "openai": "gpt-4o-mini",
     "anthropic": "claude-3-5-sonnet-latest",
 }
@@ -55,6 +58,7 @@ class AppConfig(BaseModel):
     ai_provider: SupportedProvider = "gemini"
     ai_model: str = "gemini-3.5-flash-lite"
     gemini_api_key: str = ""
+    groq_api_key: str = ""
     openai_api_key: str = ""
     openai_base_url: str = ""
     anthropic_api_key: str = ""
@@ -80,8 +84,8 @@ class AppConfig(BaseModel):
     @classmethod
     def _normalize_provider(cls, value: str) -> str:
         cleaned = (value or "gemini").strip().lower()
-        if cleaned not in {"gemini", "openai", "anthropic"}:
-            raise ValueError(f"Unsupported AI_PROVIDER '{value}'. Choose gemini, openai, or anthropic.")
+        if cleaned not in {"gemini", "groq", "openai", "anthropic"}:
+            raise ValueError(f"Unsupported AI_PROVIDER '{value}'. Choose gemini, groq, openai, or anthropic.")
         return cleaned
 
     @field_validator("language", mode="before")
@@ -95,6 +99,8 @@ class AppConfig(BaseModel):
         target = (provider or self.ai_provider).lower()
         if target == "gemini":
             return self.gemini_api_key
+        if target == "groq":
+            return self.groq_api_key or self.openai_api_key
         if target == "openai":
             return self.openai_api_key
         if target == "anthropic":
@@ -111,6 +117,7 @@ class AppConfig(BaseModel):
             "AI Provider": self.ai_provider,
             "AI Model": self.ai_model,
             "Gemini API Key": mask_secret(self.gemini_api_key),
+            "Groq API Key": mask_secret(self.groq_api_key),
             "OpenAI API Key": mask_secret(self.openai_api_key),
             "Anthropic API Key": mask_secret(self.anthropic_api_key),
             "Language": self.language,
@@ -204,6 +211,7 @@ def load_config(env_path: Path | None = None, base_dir: Path | None = None) -> A
         ai_provider=provider,  # type: ignore[arg-type]
         ai_model=model,
         gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
+        groq_api_key=os.getenv("GROQ_API_KEY", "").strip(),
         openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
         openai_base_url=os.getenv("OPENAI_BASE_URL", "").strip(),
         anthropic_api_key=os.getenv("ANTHROPIC_API_KEY", "").strip(),
@@ -237,7 +245,7 @@ def setup_logging(config: AppConfig) -> logging.Logger:
     handler.setFormatter(formatter)
     handler.addFilter(
         SecretRedactingFilter(
-            [config.gemini_api_key, config.openai_api_key, config.anthropic_api_key]
+            [config.gemini_api_key, config.groq_api_key, config.openai_api_key, config.anthropic_api_key]
         )
     )
     logger.addHandler(handler)

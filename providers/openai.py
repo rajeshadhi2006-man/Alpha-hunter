@@ -20,7 +20,14 @@ class OpenAIProvider(AIProvider):
 
     DEFAULT_BASE_URL = "https://api.openai.com/v1"
 
-    def __init__(self, api_key: str, model: str = "gpt-4o-mini", base_url: str = "") -> None:
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "gpt-4o-mini",
+        base_url: str = "",
+        provider_name: str = "openai",
+    ) -> None:
+        self.name = provider_name
         self._api_key = api_key.strip()
         self.model = model
         self._base_url = base_url.strip() or self.DEFAULT_BASE_URL

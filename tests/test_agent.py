@@ -449,3 +449,23 @@ def test_interactive_session_survives_ctrl_c_and_errors(tmp_path, monkeypatch) -
     assert "Recovered Session Error" in out
     assert "Session saved. Goodbye." in out
 
+
+def test_groq_first_class_provider_and_redaction(tmp_path) -> None:
+    from core.config import GROQ_BASE_URL
+    from core.memory import sanitize_text
+
+    cfg = AppConfig(
+        ai_provider="groq",
+        ai_model="llama-3.3-70b-versatile",
+        groq_api_key="gsk_fakegroqtestkey1234567890",
+        db_path=tmp_path / "groq.db",
+        reports_dir=tmp_path / "reports",
+        logs_dir=tmp_path / "logs",
+    )
+    pm = ProviderManager(cfg)
+    provider = pm.get_provider()
+    assert provider.name == "groq"
+    assert provider._base_url == GROQ_BASE_URL
+    assert "gsk_fake" not in cfg.safe_summary()["Groq API Key"]
+    assert "[REDACTED_CREDENTIAL]" in sanitize_text("token gsk_fakegroqtestkey1234567890")
+

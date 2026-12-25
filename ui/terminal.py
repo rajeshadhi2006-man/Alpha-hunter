@@ -33,7 +33,7 @@ Built-in session shortcuts:
   /history             Show recent investigation sessions
   /report              Export Markdown, JSON, and HTML reports
   /language <en|ta>    Switch explanation language (english / tanglish)
-  /provider <name>     Switch AI provider (gemini / openai / anthropic)
+  /provider <name>     Switch AI provider (gemini / groq / openai / anthropic)
   /apikey              Configure or update your AI API key in .env
   /clear               Start a fresh investigation session
   /help                Show this help
@@ -81,7 +81,7 @@ def build_runtime(config: AppConfig, console: Console) -> tuple[
 ]:
     """Initialize core runtime components."""
     db = DatabaseManager(config.db_path)
-    secrets = [config.gemini_api_key, config.openai_api_key, config.anthropic_api_key]
+    secrets = [config.gemini_api_key, config.groq_api_key, config.openai_api_key, config.anthropic_api_key]
     memory = MemoryManager(db, secrets=secrets)
     provider_manager = ProviderManager(config)
     registry = ToolRegistry()
@@ -96,18 +96,18 @@ def configure_api_key_interactive(
     provider_manager: ProviderManager | None = None,
 ) -> bool:
     """Prompt the user in the terminal to save an API provider & key into .env."""
-    provider = prompter.ask(f"AI provider [gemini/openai/anthropic] ({config.ai_provider}) > ").strip().lower()
+    provider = prompter.ask(f"AI provider [gemini/groq/openai/anthropic] ({config.ai_provider}) > ").strip().lower()
     if not provider:
         provider = config.ai_provider
-    if provider not in {"gemini", "openai", "anthropic"}:
-        print_error(console, "Unsupported Provider", "Choose gemini, openai, or anthropic.")
+    if provider not in {"gemini", "groq", "openai", "anthropic"}:
+        print_error(console, "Unsupported Provider", "Choose gemini, groq, openai, or anthropic.")
         return False
 
     default_model = DEFAULT_MODELS[provider]
     model = prompter.ask(f"Model ({default_model}) > ").strip() or default_model
     base_url = ""
     if provider == "openai":
-        base_url = prompter.ask("OpenAI-compatible base URL (leave blank for OpenAI, or Groq/Ollama URL) > ").strip()
+        base_url = prompter.ask("OpenAI-compatible base URL (leave blank for OpenAI, or Ollama URL) > ").strip()
 
     api_key = prompter.ask_secret(f"Enter {provider.upper()} API key (hidden) > ").strip()
     if not api_key:
@@ -116,6 +116,7 @@ def configure_api_key_interactive(
 
     key_env_name = {
         "gemini": "GEMINI_API_KEY",
+        "groq": "GROQ_API_KEY",
         "openai": "OPENAI_API_KEY",
         "anthropic": "ANTHROPIC_API_KEY",
     }[provider]
@@ -135,6 +136,8 @@ def configure_api_key_interactive(
     config.ai_model = model
     if provider == "gemini":
         config.gemini_api_key = api_key
+    elif provider == "groq":
+        config.groq_api_key = api_key
     elif provider == "openai":
         config.openai_api_key = api_key
         config.openai_base_url = base_url
