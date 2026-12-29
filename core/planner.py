@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from core.ai_engine import AIEngine, InvestigationPlan, PlannedStep, TaskIntent
+from core.ai_engine import AIEngine, CriticalThinkingEvaluation, InvestigationPlan, PlannedStep, TaskIntent
 from modules.crypto import plan_cert_inspection
 from modules.forensics import plan_pcap_analysis
 from modules.network import plan_network_recon
@@ -59,13 +59,36 @@ class InvestigationPlanner:
         tool_name: str,
         target: str | None,
         parsed_evidence: dict[str, Any],
-    ) -> list[PlannedStep]:
-        """Generate dynamic next-stage steps strictly from prior execution evidence."""
-        if not target:
-            return []
+        objective: str = "",
+        stdout: str = "",
+        stderr: str = "",
+        session_context: dict[str, Any] | None = None,
+    ) -> tuple[list[PlannedStep], CriticalThinkingEvaluation]:
+        """Use evidence + AI critical thinking to decide next steps and verified conclusion."""
         available = self.registry.available_tool_names()
-        if tool_name == "nmap":
+        domain_steps: list[PlannedStep] = []
+        if target and tool_name == "nmap":
             open_ports = parsed_evidence.get("open_ports", [])
             if open_ports:
-                return plan_service_followups(open_ports, target, available)
-        return []
+                domain_steps = plan_service_followups(open_ports, target, available)
+
+        evaluation = self.ai_engine.evaluate_and_reason(
+            objective=objective or f"Analyze {target or 'target'}",
+            tool_name=tool_name,
+            target=target,
+            parsed_evidence=parsed_evidence,
+            stdout=stdout,
+            stderr=stderr,
+            available_tools=available,
+            session_context=session_context,
+        )
+
+        combined: list[PlannedStep] = []
+        seen: set[tuple[str, tuple[str, ...]]] = set()
+        for step in [*domain_steps, *evaluation.next_steps]:
+            sig = (step.tool_name.lower(), tuple(step.arguments))
+            if sig not in seen:
+                seen.add(sig)
+                combined.append(step)
+
+        return combined[:2], evaluation

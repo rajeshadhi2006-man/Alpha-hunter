@@ -229,7 +229,7 @@ def test_provider_switching_and_dynamic_followup_planning(tmp_path) -> None:
     assert pm.switch_provider("anthropic").name == "anthropic"
 
     planner = InvestigationPlanner(AIEngine(pm), ToolRegistry())
-    followups = planner.create_followup_steps(
+    followups, _ = planner.create_followup_steps(
         tool_name="nmap",
         target="192.168.1.10",
         parsed_evidence={"open_ports": [{"port": "80", "protocol": "tcp", "state": "open", "service": "http", "version": ""}]},
@@ -468,4 +468,33 @@ def test_groq_first_class_provider_and_redaction(tmp_path) -> None:
     assert provider._base_url == GROQ_BASE_URL
     assert "gsk_fake" not in cfg.safe_summary()["Groq API Key"]
     assert "[REDACTED_CREDENTIAL]" in sanitize_text("token gsk_fakegroqtestkey1234567890")
+
+
+def test_critical_thinking_evaluation_and_bypass_refusal(tmp_path) -> None:
+    from core.planner import InvestigationPlanner
+
+    cfg = AppConfig(
+        db_path=tmp_path / "ct.db",
+        reports_dir=tmp_path / "reports",
+        logs_dir=tmp_path / "logs",
+    )
+    pm = ProviderManager(cfg)
+    ai = AIEngine(pm)
+
+    # Disallowed bypass / evasion request is blocked at NLU stage
+    blocked_intent = ai.understand_prompt("Bypass the network firewall and authentication on 192.168.1.10")
+    assert blocked_intent.needs_clarification is True
+    assert blocked_intent.targets == []
+
+    # Critical-thinking follow-up combines evidence hypotheses and deduplicates commands
+    planner = InvestigationPlanner(ai, ToolRegistry())
+    followups, evaluation = planner.create_followup_steps(
+        tool_name="nmap",
+        target="192.168.1.10",
+        parsed_evidence={"host_up": True, "open_ports": [{"port": "80", "protocol": "tcp", "state": "open", "service": "http", "version": ""}]},
+        objective="Check exposed services on 192.168.1.10",
+    )
+    assert evaluation.problem_solved is False
+    assert any("open port" in h.lower() for h in evaluation.hypotheses_checked)
+    assert any(s.tool_name == "internal_http" for s in followups)
 

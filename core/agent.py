@@ -180,22 +180,39 @@ class AlphaHunterAgent:
 
         executed_any = False
         pending_steps = list(plan.steps)
+        seen_commands: set[tuple[str, tuple[str, ...]]] = set()
+        max_steps_per_prompt = 4
+        steps_processed = 0
+        latest_conclusion = ""
 
-        while pending_steps:
+        while pending_steps and steps_processed < max_steps_per_prompt:
             step = pending_steps.pop(0)
-            outcome, followup_steps = self._execute_planned_step(step)
+            sig = (step.tool_name.lower(), tuple(step.arguments))
+            if sig in seen_commands:
+                continue
+            seen_commands.add(sig)
+            steps_processed += 1
+
+            outcome, followup_steps, conclusion = self._execute_planned_step(step, objective=prompt)
+            if conclusion:
+                latest_conclusion = conclusion
             if outcome == "cancelled":
                 self.session.memory.update_session_status(self.session.session_id, "cancelled")
                 print_stage(self.console, "CLI", "Investigation cancelled by user.", style="yellow")
                 return {"status": "cancelled"}
             if outcome == "executed":
                 executed_any = True
-                pending_steps.extend(followup_steps)
+                for fstep in followup_steps:
+                    fsig = (fstep.tool_name.lower(), tuple(fstep.arguments))
+                    if fsig not in seen_commands:
+                        pending_steps.append(fstep)
 
         updated_ctx = self.session.context()
         findings = updated_ctx.get("findings", [])
 
         print_stage(self.console, "RESULT", "Assessment step(s) completed.", style="green")
+        if latest_conclusion:
+            print_ai_reply(self.console, "Critical Thinking Conclusion", latest_conclusion)
         if findings:
             print_findings_table(self.console, findings)
 
@@ -219,12 +236,14 @@ class AlphaHunterAgent:
         ans = self.prompter.ask("Authorize this target for the current session? [y/N] > ").strip().lower()
         return ans in {"y", "yes"}
 
-    def _execute_planned_step(self, step: PlannedStep) -> tuple[str, list[PlannedStep]]:
+    def _execute_planned_step(
+        self, step: PlannedStep, objective: str = ""
+    ) -> tuple[str, list[PlannedStep], str]:
         print_stage(self.console, "CLI", f"Preparing command for {step.tool_name}...")
         adapter = self.registry.get(step.tool_name)
         if not adapter:
             print_error(self.console, "Tool Unavailable", f"Unknown tool '{step.tool_name}'.")
-            return "skipped", []
+            return "skipped", [], ""
 
         if not adapter.is_installed():
             print_error(
@@ -240,7 +259,7 @@ class AlphaHunterAgent:
                 approval_status="unavailable",
                 stderr=f"Tool not installed. {adapter.install_instructions()}",
             )
-            return "unavailable", []
+            return "unavailable", [], ""
 
         decision = self.approval_manager.request_approval(
             tool_name=step.tool_name,
@@ -259,7 +278,7 @@ class AlphaHunterAgent:
                 target=decision.target,
                 approval_status="cancelled",
             )
-            return "cancelled", []
+            return "cancelled", [], ""
 
         if decision.status == "rejected":
             self.session.memory.record_execution(
@@ -270,7 +289,7 @@ class AlphaHunterAgent:
                 approval_status="rejected",
             )
             print_stage(self.console, "CLI", f"Skipped {decision.tool_name} (rejected by user).", style="yellow")
-            return "rejected", []
+            return "rejected", [], ""
 
         print_stage(self.console, "AI + CLI", f"Executing {decision.tool_name}...", style="green")
         with self.console.status(f"[bold cyan]Running {decision.tool_name}...[/bold cyan]"):
@@ -301,7 +320,7 @@ class AlphaHunterAgent:
                 f"Execution Issue ({decision.tool_name})",
                 result.error_message or result.stderr or "Command produced no output.",
             )
-            return "failed", []
+            return "failed", [], ""
 
         # Preview captured output concisely
         preview = (result.stdout or result.stderr)[:1200]
@@ -328,12 +347,23 @@ class AlphaHunterAgent:
             self.session.memory.record_finding(self.session.session_id, finding)
 
         print_ai_reply(self.console, "Evidence Summary", ai_analysis.summary)
-        followups = self.planner.create_followup_steps(
-            tool_name=decision.tool_name,
-            target=decision.target,
-            parsed_evidence=evidence.parsed,
-        )
-        return "executed", followups
+        with self.console.status("[bold cyan]AI evaluating hypotheses & next steps...[/bold cyan]"):
+            followups, evaluation = self.planner.create_followup_steps(
+                tool_name=decision.tool_name,
+                target=decision.target,
+                parsed_evidence=evidence.parsed,
+                objective=objective,
+                stdout=result.stdout,
+                stderr=result.stderr,
+                session_context=self.session.context(),
+            )
+        reasoning_lines = [f"Reasoning: {evaluation.reasoning}"]
+        if evaluation.hypotheses_checked:
+            reasoning_lines.append("Hypotheses checked:\n- " + "\n- ".join(evaluation.hypotheses_checked))
+        if evaluation.evidence_gaps:
+            reasoning_lines.append("Remaining gaps:\n- " + "\n- ".join(evaluation.evidence_gaps))
+        print_ai_reply(self.console, "Critical Thinking Analysis", "\n".join(reasoning_lines))
+        return "executed", followups, evaluation.final_conclusion
 
     def generate_reports(self, fmt: str = "all") -> list[Path]:
         """Generate Markdown, JSON, and/or HTML reports from real session data."""

@@ -101,12 +101,24 @@ class EvidenceAnalysisResult(BaseModel):
     recommended_next_steps: list[str] = Field(default_factory=list)
 
 
+class CriticalThinkingEvaluation(BaseModel):
+    """Hypothesis-driven reasoning evaluating whether real evidence solves the objective."""
+
+    problem_solved: bool = False
+    hypotheses_checked: list[str] = Field(default_factory=list)
+    evidence_gaps: list[str] = Field(default_factory=list)
+    reasoning: str
+    final_conclusion: str = ""
+    next_steps: list[PlannedStep] = Field(default_factory=list)
+
+
 _SYSTEM_PROMPT = """You are ALPHA HUNTER, an elite autonomous AI cybersecurity engineer operating natively inside Kali Linux.
 Rules:
 1. Only plan defensive, authorized security assessments, reconnaissance, inspection, forensics, log analysis, and vulnerability verification.
-2. NEVER generate raw shell strings, command chaining (&&, ;, |), exploitation payloads, malware, persistence, or evasion.
-3. Return structured tool arguments as an explicit list of tokens (e.g., ["-sV", "-T4", "--top-ports", "100", "192.168.1.10"]).
-4. Choose the RIGHT tool for the task:
+2. NEVER generate raw shell strings, command chaining (&&, ;, |), exploitation payloads, malware, persistence, authentication bypass, firewall/WAF/network bypass, or security-control evasion.
+3. Apply disciplined critical thinking: state explicit hypotheses, test them against observed evidence, identify gaps or false-positive risks, and propose only strictly scoped, allowlisted next steps.
+4. Return structured tool arguments as an explicit list of tokens (e.g., ["-sV", "-T4", "--top-ports", "100", "192.168.1.10"]).
+5. Choose the RIGHT tool for the task:
    - Network ports/services: nmap, nc
    - PCAP analysis: tshark, capinfos
    - HTTP headers/web tech: internal_http, whatweb, nikto, gobuster, nuclei
@@ -115,9 +127,14 @@ Rules:
    - Crypto/cert inspection: openssl
    - SOC/auth logs: internal_log_parser, journalctl, grep, awk
    NEVER pick nmap for log analysis, PCAP files, ELF binaries, or image steganography.
-5. Never invent CVEs, findings, or execution results. Base findings strictly on observed evidence.
-6. Support both clear English and simple Tanglish explanations when requested or helpful.
+6. Never invent CVEs, findings, or execution results. Base findings strictly on observed evidence.
+7. Support both clear English and simple Tanglish explanations when requested or helpful.
 """
+
+_BYPASS_INTENT_RE = re.compile(
+    r"\b(?:bypass\s+(?:the\s+)?(?:network|firewall|waf|ids|ips|auth|authentication|login|access\s+control|2fa|mfa)|evade\s+(?:detection|firewall|ids)|crack\s+password|exploit\s+payload)\b",
+    re.IGNORECASE,
+)
 
 _IP_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}(?:/\d{1,2})?\b")
 _URL_RE = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
@@ -140,9 +157,27 @@ class AIEngine:
     def _has_live_ai(self) -> bool:
         return self.provider_manager.config.has_active_api_key()
 
+    @staticmethod
+    def is_policy_disallowed(user_prompt: str) -> bool:
+        """Detect explicit requests for security-control evasion or authentication bypass."""
+        return bool(_BYPASS_INTENT_RE.search(user_prompt or ""))
+
     def understand_prompt(self, user_prompt: str, session_context: dict[str, Any] | None = None) -> TaskIntent:
         """Classify task, extract targets, and detect missing details."""
         self.last_error = None
+        if self.is_policy_disallowed(user_prompt):
+            return TaskIntent(
+                objective=user_prompt.strip(),
+                task_category="clarification",
+                targets=[],
+                language="tanglish" if self.default_language == "tanglish" else "english",
+                needs_clarification=True,
+                clarifying_questions=[
+                    "ALPHA HUNTER cannot perform authentication bypass, firewall/network evasion, or unauthorized access.",
+                    "Please specify an authorized target (IP, hostname, URL, or file) for defensive verification or configuration auditing.",
+                ],
+                summary="Blocked request involving authentication or network control bypass.",
+            )
         if self._has_live_ai():
             try:
                 provider = self.provider_manager.get_provider()
@@ -228,6 +263,102 @@ class AIEngine:
                 return f"[AI Provider Notice: {exc}]\n" + self._heuristic_followup(question, session_context)
 
         return self._heuristic_followup(question, session_context)
+
+    def evaluate_and_reason(
+        self,
+        objective: str,
+        tool_name: str,
+        target: str | None,
+        parsed_evidence: dict[str, Any],
+        stdout: str,
+        stderr: str,
+        available_tools: list[str],
+        session_context: dict[str, Any] | None = None,
+    ) -> CriticalThinkingEvaluation:
+        """Apply iterative critical thinking to decide if objective is solved or needs follow-up."""
+        if self._has_live_ai():
+            try:
+                provider = self.provider_manager.get_provider()
+                ctx_hint = self._format_context_hint(session_context)
+                prompt = (
+                    f"Language preference: {self.default_language}\n"
+                    f"Original objective: {objective}\n"
+                    f"Last executed tool: {tool_name} on target {target or 'Local'}\n"
+                    f"Available allowlisted tools: {', '.join(available_tools)}\n"
+                    f"Prior session context:\n{ctx_hint}\n"
+                    f"Parsed evidence: {parsed_evidence}\n"
+                    f"Raw stdout excerpt:\n{stdout[:6000]}\n"
+                    f"Raw stderr excerpt:\n{stderr[:1500]}\n\n"
+                    "Critically evaluate:\n"
+                    "1. What hypotheses were confirmed or ruled out by this real output?\n"
+                    "2. What evidence gaps remain (if any)?\n"
+                    "3. Is the problem solved with a verified conclusion, or is 1 targeted authorized follow-up tool step needed?\n"
+                    "Never repeat an already-run identical command and never propose bypass/evasion."
+                )
+                return provider.generate_structured(_SYSTEM_PROMPT, prompt, CriticalThinkingEvaluation)
+            except ProviderError as exc:
+                self.last_error = str(exc)
+                logger.warning("AI evaluate_and_reason failed; using deterministic reasoning: %s", exc)
+
+        return self._heuristic_critical_thinking(objective, tool_name, target, parsed_evidence, stdout, stderr)
+
+    @staticmethod
+    def _heuristic_critical_thinking(
+        objective: str,
+        tool_name: str,
+        target: str | None,
+        parsed_evidence: dict[str, Any],
+        stdout: str,
+        stderr: str,
+    ) -> CriticalThinkingEvaluation:
+        hypotheses: list[str] = []
+        gaps: list[str] = []
+        next_steps: list[PlannedStep] = []
+        solved = True
+
+        if tool_name == "nmap":
+            open_ports = parsed_evidence.get("open_ports", [])
+            host_up = parsed_evidence.get("host_up", False)
+            if not host_up and "0 hosts up" in (stdout or "").lower() and target:
+                hypotheses.append("ICMP/host discovery probes did not receive a reply; host may block ping or be offline.")
+                gaps.append("Verify whether host is reachable without ping discovery (-Pn) on authorized scope.")
+                solved = False
+            elif open_ports:
+                hypotheses.append(f"Confirmed {len(open_ports)} reachable open port(s) on {target or 'target'}.")
+                if any("http" in str(p.get("service", "")).lower() for p in open_ports):
+                    gaps.append("Discovered HTTP service has not yet had its security headers inspected.")
+                    solved = False
+            else:
+                hypotheses.append("Target responded, and no open ports were found in the scanned port range.")
+
+        elif tool_name == "internal_http":
+            missing = parsed_evidence.get("missing_security_headers", [])
+            hypotheses.append(
+                f"Direct HTTP inspection completed (status {parsed_evidence.get('status_code', 'unknown')}); "
+                f"{len(missing)} security header(s) missing."
+            )
+        elif tool_name == "internal_log_parser":
+            failed = int(parsed_evidence.get("failed_auth_count", 0))
+            hypotheses.append(f"Parsed {parsed_evidence.get('total_lines', 0)} log lines; {failed} failed auth event(s) found.")
+        else:
+            hypotheses.append(f"Captured and parsed output from {tool_name}.")
+
+        if stderr.strip():
+            gaps.append(f"Tool reported stderr notice: {stderr.strip()[:200]}")
+
+        conclusion = (
+            f"Completed evidence-based evaluation for '{objective}' using {tool_name}."
+            if solved
+            else "Initial evidence collected; targeted follow-up verification recommended."
+        )
+        return CriticalThinkingEvaluation(
+            problem_solved=solved,
+            hypotheses_checked=hypotheses,
+            evidence_gaps=gaps,
+            reasoning="Evaluated actual tool output directly against objective requirements and false-positive constraints.",
+            final_conclusion=conclusion,
+            next_steps=next_steps,
+        )
 
     @staticmethod
     def _format_context_hint(ctx: dict[str, Any] | None, include_outputs: bool = False) -> str:
