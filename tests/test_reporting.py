@@ -181,6 +181,7 @@ def test_banner_hides_diagnostics_by_default_and_shows_in_doctor() -> None:
     render_banner(Console(file=buf_default, force_terminal=False), diag)
     assert "System Diagnostics" not in buf_default.getvalue()
     assert "Think Like AI. Operate Like a Security Engineer." in buf_default.getvalue()
+    assert "RAJESH S" in buf_default.getvalue()
 
     buf_doc = StringIO()
     render_banner(Console(file=buf_doc, force_terminal=False), diag, show_diagnostics=True)

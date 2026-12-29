@@ -22,6 +22,8 @@ LOGO_LINES: list[tuple[str, str]] = [
 
 ASCII_LOGO = "\n".join(line for line, _ in LOGO_LINES)
 TAGLINE = "Think Like AI. Operate Like a Security Engineer."
+CREATOR = "RAJESH S"
+CREATOR_TAGLINE = "Crafted by RAJESH S  |  Precision. Intelligence. Control."
 
 
 @dataclass
@@ -59,7 +61,8 @@ def render_banner(
     else:
         header.append(f"{diag.ai_provider} ({diag.ai_status_detail})", style="bold yellow")
     header.append("\n")
-    header.append(f"   >> {TAGLINE} <<", style="italic bright_blue")
+    header.append(f"   >> {TAGLINE} <<\n", style="italic bright_blue")
+    header.append(f"   {CREATOR_TAGLINE}", style="bold cyan")
 
     console.print(Panel(header, border_style="bright_blue", padding=(1, 2)))
 

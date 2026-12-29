@@ -4,7 +4,8 @@
 
 **Think Like AI. Operate Like a Security Engineer.**
 
-*Autonomous AI-Powered Cybersecurity CLI Agent for Kali Linux*
+*Autonomous AI-Powered Cybersecurity CLI Agent for Kali Linux*  
+*Crafted by **RAJESH S** — Precision. Intelligence. Control.*
 
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](pyproject.toml)
 [![Platform: Kali Linux](https://img.shields.io/badge/Platform-Kali%20Linux-557C94?style=for-the-badge&logo=kalilinux&logoColor=white)](install_kali.sh)
