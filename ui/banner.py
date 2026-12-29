@@ -9,13 +9,18 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-ASCII_LOGO = r"""
-   ___   __   ___  __ __ ___     __ __ __  __ _  __ ______ ____ ___
-  / _ | / /  / _ \/ // // _ |   / // // / / // |/ //_  __// __// _ \
- / __ |/ /__/ ___/ _  // __ |  / _  // /_/ //    /  / /  / _/ / , _/
-/_/ |_/____/_/  /_//_//_/ |_| /_//_/ \____//_/|_/  /_/  /___//_/|_|
-"""
+LOGO_LINES: list[tuple[str, str]] = [
+    (r"      /\        /\       ___   __   ___  __ __ ___ ", "bold bright_cyan"),
+    (r"     /  \______/  \     / _ | / /  / _ \/ // // _ |", "bold bright_cyan"),
+    (r"    /  /\  __  /\  \   / __ |/ /__/ ___/ _  // __ |", "bold cyan"),
+    (r"   |  |  |(__)|  |  | /_/ |_/____/_/  /_//_//_/ |_|", "bold bright_blue"),
+    (r"    \  \  \__/  /  /     __ __ __  __ _  __ ______ ____ ___ ", "bold bright_blue"),
+    ("     \\  \\______/  /     / // // / / // |/ //_  __// __// _ \\", "bold blue"),
+    (r"      \___/\/\___/     / _  // /_/ //    /  / /  / _/ / , _/", "bold blue"),
+    (r"                      /_//_/ \____//_/|_/  /_/  /___//_/|_| ", "bold cyan"),
+]
 
+ASCII_LOGO = "\n".join(line for line, _ in LOGO_LINES)
 TAGLINE = "Think Like AI. Operate Like a Security Engineer."
 
 
@@ -37,18 +42,29 @@ class StartupDiagnostics:
     is_root: bool = False
 
 
-def render_banner(console: Console, diag: StartupDiagnostics) -> None:
-    """Render the ALPHA HUNTER logo and startup diagnostics."""
+def render_banner(
+    console: Console,
+    diag: StartupDiagnostics,
+    show_diagnostics: bool = False,
+) -> None:
+    """Render the ALPHA HUNTER crest logo and optional diagnostics panel."""
     header = Text()
-    header.append(ASCII_LOGO.strip("\n"), style="bold cyan")
-    header.append("\n\n")
-    header.append("  ALPHA HUNTER", style="bold white")
-    header.append("  |  ", style="dim")
-    header.append("AI CYBERSECURITY INTELLIGENCE", style="bold bright_blue")
-    header.append("\n")
-    header.append(f"  {TAGLINE}", style="italic bright_black")
+    for line, style in LOGO_LINES:
+        header.append(line + "\n", style=style)
 
-    console.print(Panel(header, border_style="cyan", padding=(1, 2)))
+    header.append("\n")
+    header.append("   [ AI CYBERSECURITY INTELLIGENCE ]  ", style="bold white")
+    if diag.ai_connected:
+        header.append(f"{diag.ai_provider} / {diag.ai_model}", style="bold bright_cyan")
+    else:
+        header.append(f"{diag.ai_provider} ({diag.ai_status_detail})", style="bold yellow")
+    header.append("\n")
+    header.append(f"   >> {TAGLINE} <<", style="italic bright_blue")
+
+    console.print(Panel(header, border_style="bright_blue", padding=(1, 2)))
+
+    if not show_diagnostics:
+        return
 
     table = Table(show_header=False, box=None, padding=(0, 2))
     table.add_column("Indicator", style="bold white", width=22)

@@ -157,3 +157,32 @@ def test_cli_set_password_and_login_enforcement(tmp_path, monkeypatch) -> None:
     assert res_dis.exit_code == 0
     assert "Password Lock Disabled" in res_dis.stdout
 
+
+def test_banner_hides_diagnostics_by_default_and_shows_in_doctor() -> None:
+    from io import StringIO
+    from rich.console import Console
+    from ui.banner import StartupDiagnostics, render_banner
+
+    diag = StartupDiagnostics(
+        kali_detected=True,
+        os_name="Kali GNU/Linux Rolling",
+        python_version="3.12.10",
+        ai_provider="groq",
+        ai_model="qwen/qwen3.8-27b",
+        ai_connected=True,
+        ai_status_detail="Connected",
+        tools_available=25,
+        tools_total=29,
+        database_ready=True,
+        config_valid=True,
+    )
+
+    buf_default = StringIO()
+    render_banner(Console(file=buf_default, force_terminal=False), diag)
+    assert "System Diagnostics" not in buf_default.getvalue()
+    assert "Think Like AI. Operate Like a Security Engineer." in buf_default.getvalue()
+
+    buf_doc = StringIO()
+    render_banner(Console(file=buf_doc, force_terminal=False), diag, show_diagnostics=True)
+    assert "System Diagnostics" in buf_doc.getvalue()
+
