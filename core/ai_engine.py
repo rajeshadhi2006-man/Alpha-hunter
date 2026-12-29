@@ -215,12 +215,37 @@ class AIEngine:
                     f"Conversation context:\n{ctx_hint}\n\n"
                     f"User request:\n{user_prompt}"
                 )
-                return provider.generate_structured(self._system_prompt(), prompt, TaskIntent)
+                intent = provider.generate_structured(self._system_prompt(), prompt, TaskIntent)
+                # Prevent hex ciphertext blocks or RSA/Base64 strings from being misclassified as hostnames
+                intent.targets = [
+                    t
+                    for t in intent.targets
+                    if not re.fullmatch(r"[0-9a-fA-F]{12,}", t.strip())
+                    and not re.fullmatch(r"[nec]=\d+", t.strip(), re.IGNORECASE)
+                ]
+                rsa_tokens, hex_tokens = self._extract_crypto_tokens(user_prompt)
+                self._last_crypto_tokens = rsa_tokens or hex_tokens
+                missing_tokens = [t for t in self._last_crypto_tokens if t not in intent.objective]
+                if missing_tokens:
+                    intent.objective = f"{intent.objective} {' '.join(missing_tokens)}".strip()
+                if not intent.targets and self._last_crypto_tokens:
+                    intent.task_category = "ctf"
+                    intent.needs_clarification = False
+                return intent
             except ProviderError as exc:
                 self.last_error = str(exc)
                 logger.warning("AI understand_prompt failed; using heuristic fallback: %s", exc)
 
         return self._heuristic_understand(user_prompt, session_context)
+
+    @staticmethod
+    def _extract_crypto_tokens(text: str) -> tuple[list[str], list[str]]:
+        rsa_tokens = [
+            t.replace(" ", "")
+            for t in re.findall(r"\b[nec]\s*=\s*\d+\b", text, re.IGNORECASE)
+        ]
+        hex_tokens = re.findall(r"\b[0-9a-fA-F]{12,}\b", text)
+        return rsa_tokens, hex_tokens
 
     def build_plan(
         self,
@@ -240,7 +265,17 @@ class AIEngine:
                     f"Prior session context:\n{ctx_hint}\n\n"
                     "Produce the next logical stage of investigation with concrete tool steps."
                 )
-                return provider.generate_structured(self._system_prompt(), prompt, InvestigationPlan)
+                plan = provider.generate_structured(self._system_prompt(), prompt, InvestigationPlan)
+                rsa_tokens, hex_tokens = self._extract_crypto_tokens(intent.objective)
+                literal_tokens = rsa_tokens or hex_tokens or getattr(self, "_last_crypto_tokens", [])
+                if literal_tokens:
+                    for step in plan.steps:
+                        if step.tool_name == "internal_ctf_crypto":
+                            joined = " ".join(step.arguments)
+                            if not all(tok in joined for tok in literal_tokens):
+                                step.arguments = list(literal_tokens)
+                            step.target = None
+                return plan
             except ProviderError as exc:
                 self.last_error = str(exc)
                 logger.warning("AI build_plan failed; using heuristic fallback: %s", exc)
@@ -460,7 +495,7 @@ class AIEngine:
             category = "reverse"
         elif any(k in lower for k in ("log", "auth.log", "journalctl", "syslog", "authentication")):
             category = "soc"
-        elif any(k in lower for k in ("decode", "cipher", "base64", "rot13", "caesar", "xor", "jwt", "hex", "morse", "ctf")):
+        elif any(k in lower for k in ("decode", "cipher", "base64", "rot13", "caesar", "xor", "jwt", "hex", "morse", "ctf", "rsa", "decrypt", "atbash", "rail")) or bool(re.search(r"\b[0-9a-fA-F]{12,}\b", prompt)) or bool(re.search(r"\bn\s*=\s*\d+", prompt)):
             category = "ctf"
         elif any(k in lower for k in ("ssl", "tls", "certificate", "openssl", "hash", "cipher")):
             category = "crypto"
@@ -723,18 +758,26 @@ class AIEngine:
                         )
                     )
             else:
-                # Extract quoted or trailing encoded payload for CTF crypto decoding
+                # Extract hex blocks, RSA parameters, quoted payloads, or trailing encoded payload safely (no newlines)
                 m_quote = re.search(r'["\']([^"\']{4,})["\']', intent.objective)
-                payload = m_quote.group(1) if m_quote else intent.objective.split()[-1]
+                rsa_tokens, hex_tokens = self._extract_crypto_tokens(intent.objective)
+                if rsa_tokens:
+                    args = rsa_tokens
+                elif hex_tokens:
+                    args = hex_tokens
+                elif m_quote:
+                    args = [m_quote.group(1)]
+                else:
+                    args = [intent.objective.split()[-1]]
                 steps.append(
                     PlannedStep(
-                        stage="CTF CRYPTO: Encoding & Cipher Analysis",
+                        stage="CTF CRYPTO: Advanced Cryptanalysis & Decoding",
                         tool_name="internal_ctf_crypto",
-                        arguments=[payload],
+                        arguments=args,
                         target=None,
-                        purpose="Decode Base64/Hex/Base32/Binary/ROT13/Caesar/XOR/JWT and identify hash types.",
-                        why_suitable="Built-in CTF crypto analyzer tests common encodings and flag patterns.",
-                        expected_outcome="Decoded plaintext and any detected flag patterns.",
+                        purpose="Run multi-layer decoding, repeating-key XOR, RSA attacks, and block/entropy diagnostics.",
+                        why_suitable="Built-in competition CTF crypto analyzer runs algebraic, XOR, and block diagnostics deterministically.",
+                        expected_outcome="Decoded plaintext, RSA/XOR recovery, or block cipher & entropy diagnostics.",
                         risk_level="low",
                     )
                 )

@@ -232,3 +232,41 @@ def test_internal_ctf_crypto_and_stego_adapters(tmp_path) -> None:
     assert s_parsed["header_type"] == "PNG image"
     assert "FLAG{trailing_png_clue}" in s_parsed["trailing_data_after_eof"]
     assert "FLAG{trailing_png_clue}" in s_parsed["flags_detected"]
+
+
+def test_advanced_ctf_crypto_multilayer_xor_rsa_and_blocks() -> None:
+    import base64
+
+    adapter = InternalCTFCryptoAdapter()
+
+    # 1. Multi-layer recursive decode: Base64(Hex("CTF{multi_layer}"))
+    layer1 = b"CTF{multi_layer}".hex().encode("ascii")
+    layer2 = base64.b64encode(layer1).decode("ascii")
+    res_multi = adapter.analyze_text(layer2)
+    assert "CTF{multi_layer}" in res_multi["flags_detected"]
+    assert "base64 -> hex" in res_multi["decodings"]
+
+    # 2. Repeating-key XOR recovery
+    pt = b"The secret flag is CTF{repeating_xor_key_ok} inside challenge"
+    key = b"KEY"
+    ct_hex = bytes(b ^ key[i % len(key)] for i, b in enumerate(pt)).hex()
+    res_xor = adapter.analyze_text(ct_hex)
+    assert "CTF{repeating_xor_key_ok}" in res_xor["flags_detected"]
+    assert any(c["key_ascii"] == "KEY" for c in res_xor["repeating_xor_candidates"])
+
+    # 3. RSA small-e (e=3) unpadded integer root attack (m^3 < n)
+    p, q, e = 10**80 + 13, 10**80 + 117, 3
+    n = p * q
+    m_int = int.from_bytes(b"CTF{rsa_e3_root}", "big")
+    assert m_int**e < n
+    c_int = pow(m_int, e, n)
+    res_rsa = adapter.analyze_text(f"n={n} e={e} c={c_int}")
+    assert res_rsa["rsa_analysis"]["recovered_plaintext"] == "CTF{rsa_e3_root}"
+    assert "CTF{rsa_e3_root}" in res_rsa["flags_detected"]
+
+    # 4. 64-bit hex block & entropy diagnostics
+    blocks = "8f0d1c2a7b9e4d6f 3a1b0c8e5f2d7a91 c4e8b10f6d3a2c79 5e0d9b4f1a8c7d32"
+    res_blk = adapter.analyze_text(blocks)
+    assert res_blk["block_diagnostics"]["hex_block_count"] == 4
+    assert res_blk["block_diagnostics"]["block_sizes_bits"] == [64]
+    assert res_blk["block_diagnostics"]["total_bits"] == 256

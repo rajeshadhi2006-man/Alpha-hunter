@@ -298,6 +298,9 @@ class AlphaHunterAgent:
                 "jwt",
                 "cipher",
                 "hex",
+                "rsa",
+                "decrypt",
+                "atbash",
             )
         )
 

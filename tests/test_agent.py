@@ -693,3 +693,65 @@ def test_ctf_mode_activation_and_crypto_flag_workflow(tmp_path) -> None:
     assert any("HTB{ctf_mode_works}" in f["title"] for f in solve_res["findings"])
     assert "CTF Flag Pattern Detected" in console.file.getvalue()
 
+
+def test_ctf_hex_blocks_not_treated_as_network_hostnames(tmp_path) -> None:
+    from core.ai_engine import CriticalThinkingEvaluation, EvidenceAnalysisResult
+
+    cfg = AppConfig(
+        gemini_api_key="AIzaFakeKey123456",
+        ctf_mode=True,
+        db_path=tmp_path / "hex.db",
+        reports_dir=tmp_path / "reports",
+        logs_dir=tmp_path / "logs",
+    )
+    pm = ProviderManager(cfg)
+    mock_provider = MagicMock(spec=AIProvider)
+    mock_provider.generate_structured.side_effect = [
+        TaskIntent(
+            objective="Analyze two 16-char hex strings",
+            task_category="ctf",
+            targets=["8f0d1c2a7b9e4d6f", "3a1b0c8e5f2d7a91"],
+            summary="Analyze hex blocks",
+        ),
+        InvestigationPlan(
+            objective="Analyze two 16-char hex strings",
+            stage="CTF CRYPTO",
+            strategy_summary="Analyze hex blocks",
+            steps=[
+                PlannedStep(
+                    stage="CTF CRYPTO",
+                    tool_name="internal_ctf_crypto",
+                    arguments=["hex_string_1", "hex_string_2"],
+                    target="8f0d1c2a7b9e4d6f",
+                    purpose="Analyze hex blocks",
+                    why_suitable="Block & entropy diagnostics",
+                    expected_outcome="Block diagnostics",
+                )
+            ],
+        ),
+        EvidenceAnalysisResult(summary="Analyzed two 64-bit hex blocks."),
+        CriticalThinkingEvaluation(problem_solved=True, reasoning="Done", final_conclusion="Two 64-bit blocks."),
+    ]
+    pm._provider = mock_provider
+
+    db = DatabaseManager(cfg.db_path)
+    session = InvestigationSession.start_new(memory=MemoryManager(db), title="Hex Block Test")
+    output_buf = StringIO()
+    console = Console(file=output_buf, force_terminal=False)
+    agent = AlphaHunterAgent(
+        config=cfg,
+        console=console,
+        prompter=TerminalPrompter(console),
+        session=session,
+        provider_manager=pm,
+        registry=ToolRegistry(),
+        approval_input_fn=lambda: "1",
+        scope_confirm_fn=lambda t: (_ for _ in ()).throw(AssertionError(f"Should not prompt scope for hex block {t}")),
+    )
+    res = agent.handle_prompt("analyze 8f0d1c2a7b9e4d6f 3a1b0c8e5f2d7a91")
+    assert res["status"] == "completed"
+    assert any("Cryptanalysis" in f["title"] for f in res["findings"])
+    rendered = output_buf.getvalue()
+    assert "8f0d1c2a7b9e4d6f" in rendered
+    assert "hex_string_1" not in rendered
+

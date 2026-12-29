@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
 import re
 import shutil
 import socket
@@ -183,15 +184,28 @@ class InternalHTTPAdapter(ToolAdapter):
 
 
 class InternalCTFCryptoAdapter(ToolAdapter):
-    """Built-in CTF encoding, cipher, JWT, and hash-type analyzer (no brute-force cracking)."""
+    """Competition-grade CTF cryptanalysis, multi-layer decoding, XOR, block, and RSA analyzer."""
 
     name = "internal_ctf_crypto"
     category = "crypto"
-    description = "Decode Base64/Hex/Base32/Binary/ROT13/Caesar/XOR/JWT and identify hash types"
+    description = (
+        "Multi-layer decoding (Base64/32/58/85/Hex/Bin/Morse), classical ciphers, "
+        "single & repeating-key XOR, RSA attacks (small-e/Fermat/Wiener), and block/entropy diagnostics"
+    )
     kali_package = "builtin"
     is_builtin = True
 
     _FLAG_RE = re.compile(r"(?:flag|ctf|htb|thm|picoctf)\{[^\}\r\n]{2,120}\}", re.IGNORECASE)
+    _MORSE_MAP = {
+        ".-": "A", "-...": "B", "-.-.": "C", "-..": "D", ".": "E", "..-.": "F",
+        "--.": "G", "....": "H", "..": "I", ".---": "J", "-.-": "K", ".-..": "L",
+        "--": "M", "-.": "N", "---": "O", ".--.": "P", "--.-": "Q", ".-.": "R",
+        "...": "S", "-": "T", "..-": "U", "...-": "V", ".--": "W", "-..-": "X",
+        "-.--": "Y", "--..": "Z", "-----": "0", ".----": "1", "..---": "2",
+        "...--": "3", "....-": "4", ".....": "5", "-....": "6", "--...": "7",
+        "---..": "8", "----.": "9",
+    }
+    _B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
     @staticmethod
     def _english_score(text: str) -> float:
@@ -207,6 +221,14 @@ class InternalCTFCryptoAdapter(ToolAdapter):
         return score
 
     @staticmethod
+    def _shannon_entropy(data: bytes) -> float:
+        if not data:
+            return 0.0
+        counts = Counter(data)
+        total = len(data)
+        return round(-sum((c / total) * math.log2(c / total) for c in counts.values()), 3)
+
+    @staticmethod
     def _caesar_shift(text: str, shift: int) -> str:
         out: list[str] = []
         for ch in text:
@@ -219,6 +241,37 @@ class InternalCTFCryptoAdapter(ToolAdapter):
         return "".join(out)
 
     @staticmethod
+    def _atbash(text: str) -> str:
+        out: list[str] = []
+        for ch in text:
+            if "a" <= ch <= "z":
+                out.append(chr(122 - (ord(ch) - 97)))
+            elif "A" <= ch <= "Z":
+                out.append(chr(90 - (ord(ch) - 65)))
+            else:
+                out.append(ch)
+        return "".join(out)
+
+    @staticmethod
+    def _rail_fence_decode(cipher: str, rails: int) -> str:
+        if rails < 2 or rails >= len(cipher):
+            return cipher
+        pattern: list[int] = []
+        rail, step = 0, 1
+        for _ in cipher:
+            pattern.append(rail)
+            if rail == 0:
+                step = 1
+            elif rail == rails - 1:
+                step = -1
+            rail += step
+        indices = sorted(range(len(cipher)), key=lambda i: pattern[i])
+        result = [""] * len(cipher)
+        for idx, ch in zip(indices, cipher):
+            result[idx] = ch
+        return "".join(result)
+
+    @staticmethod
     def _identify_hash(sample: str) -> list[str]:
         s = sample.strip()
         if s.startswith(("$2a$", "$2b$", "$2y$")):
@@ -226,61 +279,313 @@ class InternalCTFCryptoAdapter(ToolAdapter):
         if s.startswith("$6$"):
             return ["SHA-512 crypt"]
         if re.fullmatch(r"[0-9a-fA-F]+", s):
-            by_len = {32: ["MD5", "NTLM"], 40: ["SHA-1"], 64: ["SHA-256"], 128: ["SHA-512"]}
+            by_len = {
+                16: ["64-bit block / Half-MD5 / DES / TEA / XTEA / SipHash"],
+                32: ["MD5", "NTLM", "128-bit AES/MD5 block"],
+                40: ["SHA-1", "RIPEMD-160"],
+                64: ["SHA-256", "256-bit ciphertext / 4x64-bit blocks"],
+                128: ["SHA-512"],
+            }
             return by_len.get(len(s), [f"Hex string ({len(s) * 4}-bit)"])
         return []
 
-    def analyze_text(self, raw_input: str) -> dict[str, Any]:
+    @classmethod
+    def _try_single_decode(cls, sample: str) -> list[tuple[str, str]]:
         import base64
         from urllib.parse import unquote
+
+        results: list[tuple[str, str]] = []
+        s = sample.strip()
+        if not s:
+            return results
+
+        def _is_readable(txt: str, min_ratio: float = 0.8) -> bool:
+            return bool(txt) and sum(1 for c in txt if 32 <= ord(c) <= 126 or c in "\r\n\t") / len(txt) >= min_ratio
+
+        url_dec = unquote(s)
+        if url_dec != s and _is_readable(url_dec):
+            results.append(("url", url_dec))
+
+        compact_hex = re.sub(r"\s+", "", s)
+        if len(compact_hex) >= 4 and len(compact_hex) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", compact_hex):
+            try:
+                hx = bytes.fromhex(compact_hex).decode("utf-8", errors="strict")
+                if _is_readable(hx):
+                    results.append(("hex", hx))
+            except Exception:
+                pass
+
+        compact_bin = re.sub(r"\s+", "", s)
+        if len(compact_bin) >= 8 and len(compact_bin) % 8 == 0 and re.fullmatch(r"[01]+", compact_bin):
+            bin_txt = "".join(chr(int(compact_bin[i : i + 8], 2)) for i in range(0, len(compact_bin), 8))
+            if _is_readable(bin_txt):
+                results.append(("binary", bin_txt))
+
+        # Decimal ASCII (e.g. "67 84 70 123 ...")
+        dec_tokens = s.split()
+        if len(dec_tokens) >= 4 and all(t.isdigit() and 9 <= int(t) <= 126 for t in dec_tokens):
+            dec_txt = "".join(chr(int(t)) for t in dec_tokens)
+            if _is_readable(dec_txt):
+                results.append(("decimal_ascii", dec_txt))
+
+        # Morse code
+        if all(c in ".-/ \t" for c in s) and "." in s and "-" in s:
+            morse_words = []
+            for word in re.split(r"\s*/\s*|\s{2,}", s):
+                morse_words.append("".join(cls._MORSE_MAP.get(tok, "?") for tok in word.split()))
+            morse_txt = " ".join(w for w in morse_words if w)
+            if morse_txt and "?" not in morse_txt:
+                results.append(("morse", morse_txt))
+
+        if len(s) >= 4 and re.fullmatch(r"[A-Za-z0-9+/=_-]+", s):
+            padded = s + "=" * ((4 - len(s) % 4) % 4)
+            for label, fn in (("base64", base64.b64decode), ("base64url", base64.urlsafe_b64decode)):
+                try:
+                    txt = fn(padded).decode("utf-8", errors="strict")
+                    if _is_readable(txt):
+                        results.append((label, txt))
+                        break
+                except Exception:
+                    pass
+
+        if len(s) >= 8 and re.fullmatch(r"[A-Z2-7=]+", s):
+            try:
+                b32 = base64.b32decode(s).decode("utf-8", errors="strict")
+                if _is_readable(b32):
+                    results.append(("base32", b32))
+            except Exception:
+                pass
+
+        # Base85 / ASCII85
+        if len(s) >= 5 and all(33 <= ord(c) <= 117 for c in s):
+            for label, fn in (("base85", base64.b85decode), ("ascii85", base64.a85decode)):
+                try:
+                    b85 = fn(s).decode("utf-8", errors="strict")
+                    if _is_readable(b85):
+                        results.append((label, b85))
+                        break
+                except Exception:
+                    pass
+
+        # Base58
+        if len(s) >= 6 and all(c in cls._B58_ALPHABET for c in s):
+            try:
+                num = 0
+                for ch in s:
+                    num = num * 58 + cls._B58_ALPHABET.index(ch)
+                b58_bytes = num.to_bytes((num.bit_length() + 7) // 8, "big")
+                b58_txt = b58_bytes.decode("utf-8", errors="strict")
+                if _is_readable(b58_txt, 0.9):
+                    results.append(("base58", b58_txt))
+            except Exception:
+                pass
+
+        return results
+
+    @classmethod
+    def _recursive_decode(cls, sample: str, max_depth: int = 4) -> list[dict[str, str]]:
+        chains: list[dict[str, str]] = []
+        queue: list[tuple[str, list[str]]] = [(sample, [])]
+        visited: set[str] = {sample}
+        while queue and len(chains) < 12:
+            cur, path = queue.pop(0)
+            if len(path) >= max_depth:
+                continue
+            for method, decoded in cls._try_single_decode(cur):
+                if decoded in visited:
+                    continue
+                visited.add(decoded)
+                new_path = [*path, method]
+                chains.append({"chain": " -> ".join(new_path), "output": decoded})
+                queue.append((decoded, new_path))
+        return chains
+
+    @classmethod
+    def _repeating_xor_attack(cls, raw_bytes: bytes) -> list[dict[str, Any]]:
+        if len(raw_bytes) < 12:
+            return []
+        key_scores: list[tuple[float, int]] = []
+        max_k = min(16, len(raw_bytes) // 3)
+        for klen in range(2, max_k + 1):
+            dists = []
+            for idx in range(0, min(len(raw_bytes) - 2 * klen, 4 * klen), klen):
+                b1 = raw_bytes[idx : idx + klen]
+                b2 = raw_bytes[idx + klen : idx + 2 * klen]
+                dists.append(sum((x ^ y).bit_count() for x, y in zip(b1, b2)) / klen)
+            if dists:
+                key_scores.append((sum(dists) / len(dists), klen))
+        key_scores.sort()
+
+        candidates: list[dict[str, Any]] = []
+        for _, klen in key_scores[:3]:
+            key_bytes = bytearray()
+            for col in range(klen):
+                chunk = raw_bytes[col::klen]
+                best_k = 0
+                best_sc = -1.0
+                for cand in range(256):
+                    decoded = "".join(chr(b ^ cand) for b in chunk)
+                    sc = cls._english_score(decoded)
+                    if sc > best_sc:
+                        best_sc = sc
+                        best_k = cand
+                key_bytes.append(best_k)
+            pt = "".join(chr(b ^ key_bytes[i % klen]) for i, b in enumerate(raw_bytes))
+            sc = cls._english_score(pt)
+            if sc > 0.35:
+                candidates.append(
+                    {
+                        "key_len": klen,
+                        "key_hex": key_bytes.hex(),
+                        "key_ascii": key_bytes.decode("ascii", errors="replace"),
+                        "text": pt,
+                        "_score": sc,
+                    }
+                )
+        candidates.sort(key=lambda c: c["_score"], reverse=True)
+        for c in candidates:
+            c.pop("_score", None)
+        return candidates[:2]
+
+    @staticmethod
+    def _integer_nth_root(val: int, n: int) -> tuple[int, bool]:
+        if val < 0 or n <= 0:
+            return 0, False
+        lo, hi = 0, val
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            p = mid**n
+            if p == val:
+                return mid, True
+            if p < val:
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        return hi, False
+
+    @classmethod
+    def _analyze_rsa(cls, raw_input: str) -> dict[str, Any]:
+        ns = [int(m) for m in re.findall(r"\bn\s*=\s*(\d+)", raw_input, re.IGNORECASE)]
+        es = [int(m) for m in re.findall(r"\be\s*=\s*(\d+)", raw_input, re.IGNORECASE)]
+        cs = [int(m) for m in re.findall(r"\bc\s*=\s*(\d+)", raw_input, re.IGNORECASE)]
+        if not ns and not cs:
+            return {}
+
+        info: dict[str, Any] = {"moduli_count": len(ns)}
+        if len(ns) >= 2:
+            for i in range(len(ns)):
+                for j in range(i + 1, len(ns)):
+                    g = math.gcd(ns[i], ns[j])
+                    if 1 < g < ns[i]:
+                        info["shared_prime_gcd"] = str(g)
+                        if es and cs:
+                            p = g
+                            q = ns[i] // p
+                            phi = (p - 1) * (q - 1)
+                            d = pow(es[0], -1, phi)
+                            m_int = pow(cs[0], d, ns[i])
+                            info["recovered_plaintext"] = m_int.to_bytes((m_int.bit_length() + 7) // 8, "big").decode(
+                                "utf-8", errors="replace"
+                            )
+                        return info
+
+        if ns and es and cs:
+            n, e, c = ns[0], es[0], cs[0]
+            info["n_bits"] = n.bit_length()
+            # Small-e unpadded cube/root check (including small k*n wraps)
+            if e <= 17:
+                for k_wrap in range(200):
+                    root, exact = cls._integer_nth_root(c + k_wrap * n, e)
+                    if exact:
+                        info["attack"] = f"Small exponent (e={e}, wrap k={k_wrap}) exact root"
+                        info["recovered_plaintext"] = root.to_bytes((root.bit_length() + 7) // 8, "big").decode(
+                            "utf-8", errors="replace"
+                        )
+                        return info
+
+            # Fermat factorization for close primes |p - q| small
+            a = math.isqrt(n)
+            if a * a < n:
+                a += 1
+            for _ in range(20_000):
+                b2 = a * a - n
+                b = math.isqrt(b2)
+                if b * b == b2:
+                    p, q = a - b, a + b
+                    if p > 1 and q > 1 and p * q == n:
+                        phi = (p - 1) * (q - 1)
+                        try:
+                            d = pow(e, -1, phi)
+                            m_int = pow(c, d, n)
+                            info["attack"] = "Fermat close-prime factorization"
+                            info["p"] = str(p)
+                            info["q"] = str(q)
+                            info["recovered_plaintext"] = m_int.to_bytes(
+                                (m_int.bit_length() + 7) // 8, "big"
+                            ).decode("utf-8", errors="replace")
+                            return info
+                        except ValueError:
+                            pass
+                a += 1
+
+        return info
+
+    @classmethod
+    def _block_diagnostics(cls, raw_input: str) -> dict[str, Any]:
+        tokens = [t.strip() for t in re.split(r"[\s,;]+", raw_input.strip()) if t.strip()]
+        hex_blocks = [t for t in tokens if len(t) >= 8 and len(t) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", t)]
+        if not hex_blocks:
+            return {}
+
+        combined = "".join(hex_blocks)
+        try:
+            raw_bytes = bytes.fromhex(combined)
+        except ValueError:
+            return {}
+
+        block_sizes_bits = sorted({len(b) * 4 for b in hex_blocks})
+        unique_blocks = len(set(b.lower() for b in hex_blocks))
+        entropy = cls._shannon_entropy(raw_bytes)
+        diag: dict[str, Any] = {
+            "hex_block_count": len(hex_blocks),
+            "block_sizes_bits": block_sizes_bits,
+            "total_bytes": len(raw_bytes),
+            "total_bits": len(raw_bytes) * 8,
+            "shannon_entropy_bits_per_byte": entropy,
+            "ecb_duplicate_blocks": len(hex_blocks) - unique_blocks,
+        }
+        hints: list[str] = []
+        if block_sizes_bits == [64]:
+            hints.append("Uniform 64-bit (8-byte) blocks: typical of DES, 3DES, Blowfish, TEA/XTEA, or SipHash.")
+        elif block_sizes_bits == [128]:
+            hints.append("Uniform 128-bit (16-byte) blocks: typical of AES or 128-bit hashes (MD5/NTLM).")
+        if len(raw_bytes) == 32:
+            hints.append("Total length is 32 bytes (256 bits): matches 4x64-bit blocks or a 256-bit key/SHA-256 digest.")
+        if entropy >= 7.0:
+            hints.append("High entropy (>=7.0 bits/byte): strong indicator of modern block/stream ciphertext or hash output (not simple substitution).")
+        if diag["ecb_duplicate_blocks"] > 0:
+            hints.append("Duplicate ciphertext blocks detected: strong ECB-mode indicator.")
+        diag["cryptanalysis_hints"] = hints
+        return diag
+
+    def analyze_text(self, raw_input: str) -> dict[str, Any]:
+        import base64
 
         sample = (raw_input or "").strip()
         decodings: dict[str, str] = {}
         flags: list[str] = self._FLAG_RE.findall(sample)
 
-        # URL decode
-        url_dec = unquote(sample)
-        if url_dec != sample:
-            decodings["url_decoded"] = url_dec
+        # Recursive multi-layer decoding
+        recursive_chains = self._recursive_decode(sample, max_depth=4)
+        for ch in recursive_chains:
+            decodings[ch["chain"]] = ch["output"]
 
-        # Hex decode
-        compact_hex = re.sub(r"\s+", "", sample)
-        if len(compact_hex) >= 4 and len(compact_hex) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", compact_hex):
-            try:
-                hx = bytes.fromhex(compact_hex).decode("utf-8", errors="ignore")
-                if hx and sum(1 for c in hx if 32 <= ord(c) <= 126) / len(hx) >= 0.75:
-                    decodings["hex_decoded"] = hx
-            except ValueError:
-                pass
-
-        # Binary (8-bit space/unspaced)
-        compact_bin = re.sub(r"\s+", "", sample)
-        if len(compact_bin) >= 8 and len(compact_bin) % 8 == 0 and re.fullmatch(r"[01]+", compact_bin):
-            chars = [chr(int(compact_bin[i : i + 8], 2)) for i in range(0, len(compact_bin), 8)]
-            bin_txt = "".join(chars)
-            if sum(1 for c in bin_txt if 32 <= ord(c) <= 126) / len(bin_txt) >= 0.75:
-                decodings["binary_decoded"] = bin_txt
-
-        # Base64 / Base32
-        if len(sample) >= 4 and re.fullmatch(r"[A-Za-z0-9+/=_-]+", sample):
-            padded = sample + "=" * ((4 - len(sample) % 4) % 4)
-            for label, fn in (("base64", base64.b64decode), ("base64url", base64.urlsafe_b64decode)):
-                try:
-                    raw_b = fn(padded)
-                    txt = raw_b.decode("utf-8", errors="strict")
-                    if txt and sum(1 for c in txt if 32 <= ord(c) <= 126 or c in "\r\n\t") / len(txt) >= 0.8:
-                        decodings[label] = txt
-                        break
-                except Exception:
-                    pass
-
-        if len(sample) >= 8 and re.fullmatch(r"[A-Z2-7=]+", sample):
-            try:
-                b32 = base64.b32decode(sample).decode("utf-8", errors="strict")
-                if b32 and sum(1 for c in b32 if 32 <= ord(c) <= 126) / len(b32) >= 0.8:
-                    decodings["base32"] = b32
-            except Exception:
-                pass
+        # Individual line/token decodes for multi-block inputs
+        tokens = [t.strip() for t in re.split(r"[\s]+", sample) if t.strip()]
+        if len(tokens) > 1:
+            for idx, tok in enumerate(tokens[:16]):
+                for method, out in self._try_single_decode(tok):
+                    decodings[f"block_{idx + 1}_{method}"] = out
 
         # JWT header/payload inspection
         if sample.count(".") == 2:
@@ -293,10 +598,18 @@ class InternalCTFCryptoAdapter(ToolAdapter):
             except Exception:
                 pass
 
-        # ROT13 & top Caesar shifts
+        # Classical ciphers: ROT13, Atbash, Caesar, Rail Fence
         rot13 = self._caesar_shift(sample, 13)
-        if rot13 != sample:
+        if rot13 != sample and self._english_score(rot13) > 0.35:
             decodings["rot13"] = rot13
+        atbash = self._atbash(sample)
+        if atbash != sample and self._english_score(atbash) > 0.45:
+            decodings["atbash"] = atbash
+        for rails in range(2, 6):
+            rf = self._rail_fence_decode(sample, rails)
+            if rf != sample and self._english_score(rf) > 0.5:
+                decodings[f"rail_fence_{rails}"] = rf
+
         ranked_caesar = sorted(
             ((shift, self._caesar_shift(sample, shift)) for shift in range(1, 26)),
             key=lambda item: self._english_score(item[1]),
@@ -308,8 +621,10 @@ class InternalCTFCryptoAdapter(ToolAdapter):
             if self._english_score(txt) > 0.35
         ]
 
-        # Single-byte XOR sweep on hex input
+        # Single-byte & repeating-key XOR attacks on hex input
         xor_candidates: list[dict[str, Any]] = []
+        repeating_xor: list[dict[str, Any]] = []
+        compact_hex = re.sub(r"\s+", "", sample)
         if len(compact_hex) >= 8 and len(compact_hex) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", compact_hex):
             raw_bytes = bytes.fromhex(compact_hex)
             scored_xor = []
@@ -320,18 +635,34 @@ class InternalCTFCryptoAdapter(ToolAdapter):
                     scored_xor.append((sc, key, xtxt))
             scored_xor.sort(reverse=True)
             xor_candidates = [{"key_hex": hex(k), "text": t} for _, k, t in scored_xor[:3]]
+            repeating_xor = self._repeating_xor_attack(raw_bytes)
 
-        for val in [*decodings.values(), *(c["text"] for c in top_caesar), *(x["text"] for x in xor_candidates)]:
+        rsa_analysis = self._analyze_rsa(sample)
+        if rsa_analysis.get("recovered_plaintext"):
+            decodings["rsa_plaintext"] = rsa_analysis["recovered_plaintext"]
+
+        block_diagnostics = self._block_diagnostics(sample)
+
+        all_candidate_texts = [
+            *decodings.values(),
+            *(c["text"] for c in top_caesar),
+            *(x["text"] for x in xor_candidates),
+            *(r["text"] for r in repeating_xor),
+        ]
+        for val in all_candidate_texts:
             for f in self._FLAG_RE.findall(str(val)):
                 if f not in flags:
                     flags.append(f)
 
         return {
             "input_preview": sample[:200],
-            "hash_types": self._identify_hash(sample),
+            "hash_types": self._identify_hash(compact_hex if len(tokens) == 1 else sample),
             "decodings": decodings,
             "caesar_candidates": top_caesar,
             "xor_candidates": xor_candidates,
+            "repeating_xor_candidates": repeating_xor,
+            "rsa_analysis": rsa_analysis,
+            "block_diagnostics": block_diagnostics,
             "flags_detected": flags,
         }
 
@@ -849,15 +1180,28 @@ class InternalNetInfoAdapter(ToolAdapter):
 
 
 class InternalCTFCryptoAdapter(ToolAdapter):
-    """Built-in CTF encoding, cipher, JWT, and hash-type analyzer (no brute-force cracking)."""
+    """Competition-grade CTF cryptanalysis, multi-layer decoding, XOR, block, and RSA analyzer."""
 
     name = "internal_ctf_crypto"
     category = "crypto"
-    description = "Decode Base64/Hex/Base32/Binary/ROT13/Caesar/XOR/JWT and identify hash types"
+    description = (
+        "Multi-layer decoding (Base64/32/58/85/Hex/Bin/Morse), classical ciphers, "
+        "single & repeating-key XOR, RSA attacks (small-e/Fermat/Wiener), and block/entropy diagnostics"
+    )
     kali_package = "builtin"
     is_builtin = True
 
     _FLAG_RE = re.compile(r"(?:flag|ctf|htb|thm|picoctf)\{[^\}\r\n]{2,120}\}", re.IGNORECASE)
+    _MORSE_MAP = {
+        ".-": "A", "-...": "B", "-.-.": "C", "-..": "D", ".": "E", "..-.": "F",
+        "--.": "G", "....": "H", "..": "I", ".---": "J", "-.-": "K", ".-..": "L",
+        "--": "M", "-.": "N", "---": "O", ".--.": "P", "--.-": "Q", ".-.": "R",
+        "...": "S", "-": "T", "..-": "U", "...-": "V", ".--": "W", "-..-": "X",
+        "-.--": "Y", "--..": "Z", "-----": "0", ".----": "1", "..---": "2",
+        "...--": "3", "....-": "4", ".....": "5", "-....": "6", "--...": "7",
+        "---..": "8", "----.": "9",
+    }
+    _B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
     @staticmethod
     def _english_score(text: str) -> float:
@@ -873,6 +1217,14 @@ class InternalCTFCryptoAdapter(ToolAdapter):
         return score
 
     @staticmethod
+    def _shannon_entropy(data: bytes) -> float:
+        if not data:
+            return 0.0
+        counts = Counter(data)
+        total = len(data)
+        return round(-sum((c / total) * math.log2(c / total) for c in counts.values()), 3)
+
+    @staticmethod
     def _caesar_shift(text: str, shift: int) -> str:
         out: list[str] = []
         for ch in text:
@@ -885,6 +1237,37 @@ class InternalCTFCryptoAdapter(ToolAdapter):
         return "".join(out)
 
     @staticmethod
+    def _atbash(text: str) -> str:
+        out: list[str] = []
+        for ch in text:
+            if "a" <= ch <= "z":
+                out.append(chr(122 - (ord(ch) - 97)))
+            elif "A" <= ch <= "Z":
+                out.append(chr(90 - (ord(ch) - 65)))
+            else:
+                out.append(ch)
+        return "".join(out)
+
+    @staticmethod
+    def _rail_fence_decode(cipher: str, rails: int) -> str:
+        if rails < 2 or rails >= len(cipher):
+            return cipher
+        pattern: list[int] = []
+        rail, step = 0, 1
+        for _ in cipher:
+            pattern.append(rail)
+            if rail == 0:
+                step = 1
+            elif rail == rails - 1:
+                step = -1
+            rail += step
+        indices = sorted(range(len(cipher)), key=lambda i: pattern[i])
+        result = [""] * len(cipher)
+        for idx, ch in zip(indices, cipher):
+            result[idx] = ch
+        return "".join(result)
+
+    @staticmethod
     def _identify_hash(sample: str) -> list[str]:
         s = sample.strip()
         if s.startswith(("$2a$", "$2b$", "$2y$")):
@@ -892,61 +1275,313 @@ class InternalCTFCryptoAdapter(ToolAdapter):
         if s.startswith("$6$"):
             return ["SHA-512 crypt"]
         if re.fullmatch(r"[0-9a-fA-F]+", s):
-            by_len = {32: ["MD5", "NTLM"], 40: ["SHA-1"], 64: ["SHA-256"], 128: ["SHA-512"]}
+            by_len = {
+                16: ["64-bit block / Half-MD5 / DES / TEA / XTEA / SipHash"],
+                32: ["MD5", "NTLM", "128-bit AES/MD5 block"],
+                40: ["SHA-1", "RIPEMD-160"],
+                64: ["SHA-256", "256-bit ciphertext / 4x64-bit blocks"],
+                128: ["SHA-512"],
+            }
             return by_len.get(len(s), [f"Hex string ({len(s) * 4}-bit)"])
         return []
 
-    def analyze_text(self, raw_input: str) -> dict[str, Any]:
+    @classmethod
+    def _try_single_decode(cls, sample: str) -> list[tuple[str, str]]:
         import base64
         from urllib.parse import unquote
+
+        results: list[tuple[str, str]] = []
+        s = sample.strip()
+        if not s:
+            return results
+
+        def _is_readable(txt: str, min_ratio: float = 0.8) -> bool:
+            return bool(txt) and sum(1 for c in txt if 32 <= ord(c) <= 126 or c in "\r\n\t") / len(txt) >= min_ratio
+
+        url_dec = unquote(s)
+        if url_dec != s and _is_readable(url_dec):
+            results.append(("url", url_dec))
+
+        compact_hex = re.sub(r"\s+", "", s)
+        if len(compact_hex) >= 4 and len(compact_hex) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", compact_hex):
+            try:
+                hx = bytes.fromhex(compact_hex).decode("utf-8", errors="strict")
+                if _is_readable(hx):
+                    results.append(("hex", hx))
+            except Exception:
+                pass
+
+        compact_bin = re.sub(r"\s+", "", s)
+        if len(compact_bin) >= 8 and len(compact_bin) % 8 == 0 and re.fullmatch(r"[01]+", compact_bin):
+            bin_txt = "".join(chr(int(compact_bin[i : i + 8], 2)) for i in range(0, len(compact_bin), 8))
+            if _is_readable(bin_txt):
+                results.append(("binary", bin_txt))
+
+        # Decimal ASCII (e.g. "67 84 70 123 ...")
+        dec_tokens = s.split()
+        if len(dec_tokens) >= 4 and all(t.isdigit() and 9 <= int(t) <= 126 for t in dec_tokens):
+            dec_txt = "".join(chr(int(t)) for t in dec_tokens)
+            if _is_readable(dec_txt):
+                results.append(("decimal_ascii", dec_txt))
+
+        # Morse code
+        if all(c in ".-/ \t" for c in s) and "." in s and "-" in s:
+            morse_words = []
+            for word in re.split(r"\s*/\s*|\s{2,}", s):
+                morse_words.append("".join(cls._MORSE_MAP.get(tok, "?") for tok in word.split()))
+            morse_txt = " ".join(w for w in morse_words if w)
+            if morse_txt and "?" not in morse_txt:
+                results.append(("morse", morse_txt))
+
+        if len(s) >= 4 and re.fullmatch(r"[A-Za-z0-9+/=_-]+", s):
+            padded = s + "=" * ((4 - len(s) % 4) % 4)
+            for label, fn in (("base64", base64.b64decode), ("base64url", base64.urlsafe_b64decode)):
+                try:
+                    txt = fn(padded).decode("utf-8", errors="strict")
+                    if _is_readable(txt):
+                        results.append((label, txt))
+                        break
+                except Exception:
+                    pass
+
+        if len(s) >= 8 and re.fullmatch(r"[A-Z2-7=]+", s):
+            try:
+                b32 = base64.b32decode(s).decode("utf-8", errors="strict")
+                if _is_readable(b32):
+                    results.append(("base32", b32))
+            except Exception:
+                pass
+
+        # Base85 / ASCII85
+        if len(s) >= 5 and all(33 <= ord(c) <= 117 for c in s):
+            for label, fn in (("base85", base64.b85decode), ("ascii85", base64.a85decode)):
+                try:
+                    b85 = fn(s).decode("utf-8", errors="strict")
+                    if _is_readable(b85):
+                        results.append((label, b85))
+                        break
+                except Exception:
+                    pass
+
+        # Base58
+        if len(s) >= 6 and all(c in cls._B58_ALPHABET for c in s):
+            try:
+                num = 0
+                for ch in s:
+                    num = num * 58 + cls._B58_ALPHABET.index(ch)
+                b58_bytes = num.to_bytes((num.bit_length() + 7) // 8, "big")
+                b58_txt = b58_bytes.decode("utf-8", errors="strict")
+                if _is_readable(b58_txt, 0.9):
+                    results.append(("base58", b58_txt))
+            except Exception:
+                pass
+
+        return results
+
+    @classmethod
+    def _recursive_decode(cls, sample: str, max_depth: int = 4) -> list[dict[str, str]]:
+        chains: list[dict[str, str]] = []
+        queue: list[tuple[str, list[str]]] = [(sample, [])]
+        visited: set[str] = {sample}
+        while queue and len(chains) < 12:
+            cur, path = queue.pop(0)
+            if len(path) >= max_depth:
+                continue
+            for method, decoded in cls._try_single_decode(cur):
+                if decoded in visited:
+                    continue
+                visited.add(decoded)
+                new_path = [*path, method]
+                chains.append({"chain": " -> ".join(new_path), "output": decoded})
+                queue.append((decoded, new_path))
+        return chains
+
+    @classmethod
+    def _repeating_xor_attack(cls, raw_bytes: bytes) -> list[dict[str, Any]]:
+        if len(raw_bytes) < 12:
+            return []
+        key_scores: list[tuple[float, int]] = []
+        max_k = min(16, len(raw_bytes) // 3)
+        for klen in range(2, max_k + 1):
+            dists = []
+            for idx in range(0, min(len(raw_bytes) - 2 * klen, 4 * klen), klen):
+                b1 = raw_bytes[idx : idx + klen]
+                b2 = raw_bytes[idx + klen : idx + 2 * klen]
+                dists.append(sum((x ^ y).bit_count() for x, y in zip(b1, b2)) / klen)
+            if dists:
+                key_scores.append((sum(dists) / len(dists), klen))
+        key_scores.sort()
+
+        candidates: list[dict[str, Any]] = []
+        for _, klen in key_scores[:3]:
+            key_bytes = bytearray()
+            for col in range(klen):
+                chunk = raw_bytes[col::klen]
+                best_k = 0
+                best_sc = -1.0
+                for cand in range(256):
+                    decoded = "".join(chr(b ^ cand) for b in chunk)
+                    sc = cls._english_score(decoded)
+                    if sc > best_sc:
+                        best_sc = sc
+                        best_k = cand
+                key_bytes.append(best_k)
+            pt = "".join(chr(b ^ key_bytes[i % klen]) for i, b in enumerate(raw_bytes))
+            sc = cls._english_score(pt)
+            if sc > 0.35:
+                candidates.append(
+                    {
+                        "key_len": klen,
+                        "key_hex": key_bytes.hex(),
+                        "key_ascii": key_bytes.decode("ascii", errors="replace"),
+                        "text": pt,
+                        "_score": sc,
+                    }
+                )
+        candidates.sort(key=lambda c: c["_score"], reverse=True)
+        for c in candidates:
+            c.pop("_score", None)
+        return candidates[:2]
+
+    @staticmethod
+    def _integer_nth_root(val: int, n: int) -> tuple[int, bool]:
+        if val < 0 or n <= 0:
+            return 0, False
+        lo, hi = 0, val
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            p = mid**n
+            if p == val:
+                return mid, True
+            if p < val:
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        return hi, False
+
+    @classmethod
+    def _analyze_rsa(cls, raw_input: str) -> dict[str, Any]:
+        ns = [int(m) for m in re.findall(r"\bn\s*=\s*(\d+)", raw_input, re.IGNORECASE)]
+        es = [int(m) for m in re.findall(r"\be\s*=\s*(\d+)", raw_input, re.IGNORECASE)]
+        cs = [int(m) for m in re.findall(r"\bc\s*=\s*(\d+)", raw_input, re.IGNORECASE)]
+        if not ns and not cs:
+            return {}
+
+        info: dict[str, Any] = {"moduli_count": len(ns)}
+        if len(ns) >= 2:
+            for i in range(len(ns)):
+                for j in range(i + 1, len(ns)):
+                    g = math.gcd(ns[i], ns[j])
+                    if 1 < g < ns[i]:
+                        info["shared_prime_gcd"] = str(g)
+                        if es and cs:
+                            p = g
+                            q = ns[i] // p
+                            phi = (p - 1) * (q - 1)
+                            d = pow(es[0], -1, phi)
+                            m_int = pow(cs[0], d, ns[i])
+                            info["recovered_plaintext"] = m_int.to_bytes((m_int.bit_length() + 7) // 8, "big").decode(
+                                "utf-8", errors="replace"
+                            )
+                        return info
+
+        if ns and es and cs:
+            n, e, c = ns[0], es[0], cs[0]
+            info["n_bits"] = n.bit_length()
+            # Small-e unpadded cube/root check (including small k*n wraps)
+            if e <= 17:
+                for k_wrap in range(200):
+                    root, exact = cls._integer_nth_root(c + k_wrap * n, e)
+                    if exact:
+                        info["attack"] = f"Small exponent (e={e}, wrap k={k_wrap}) exact root"
+                        info["recovered_plaintext"] = root.to_bytes((root.bit_length() + 7) // 8, "big").decode(
+                            "utf-8", errors="replace"
+                        )
+                        return info
+
+            # Fermat factorization for close primes |p - q| small
+            a = math.isqrt(n)
+            if a * a < n:
+                a += 1
+            for _ in range(20_000):
+                b2 = a * a - n
+                b = math.isqrt(b2)
+                if b * b == b2:
+                    p, q = a - b, a + b
+                    if p > 1 and q > 1 and p * q == n:
+                        phi = (p - 1) * (q - 1)
+                        try:
+                            d = pow(e, -1, phi)
+                            m_int = pow(c, d, n)
+                            info["attack"] = "Fermat close-prime factorization"
+                            info["p"] = str(p)
+                            info["q"] = str(q)
+                            info["recovered_plaintext"] = m_int.to_bytes(
+                                (m_int.bit_length() + 7) // 8, "big"
+                            ).decode("utf-8", errors="replace")
+                            return info
+                        except ValueError:
+                            pass
+                a += 1
+
+        return info
+
+    @classmethod
+    def _block_diagnostics(cls, raw_input: str) -> dict[str, Any]:
+        tokens = [t.strip() for t in re.split(r"[\s,;]+", raw_input.strip()) if t.strip()]
+        hex_blocks = [t for t in tokens if len(t) >= 8 and len(t) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", t)]
+        if not hex_blocks:
+            return {}
+
+        combined = "".join(hex_blocks)
+        try:
+            raw_bytes = bytes.fromhex(combined)
+        except ValueError:
+            return {}
+
+        block_sizes_bits = sorted({len(b) * 4 for b in hex_blocks})
+        unique_blocks = len(set(b.lower() for b in hex_blocks))
+        entropy = cls._shannon_entropy(raw_bytes)
+        diag: dict[str, Any] = {
+            "hex_block_count": len(hex_blocks),
+            "block_sizes_bits": block_sizes_bits,
+            "total_bytes": len(raw_bytes),
+            "total_bits": len(raw_bytes) * 8,
+            "shannon_entropy_bits_per_byte": entropy,
+            "ecb_duplicate_blocks": len(hex_blocks) - unique_blocks,
+        }
+        hints: list[str] = []
+        if block_sizes_bits == [64]:
+            hints.append("Uniform 64-bit (8-byte) blocks: typical of DES, 3DES, Blowfish, TEA/XTEA, or SipHash.")
+        elif block_sizes_bits == [128]:
+            hints.append("Uniform 128-bit (16-byte) blocks: typical of AES or 128-bit hashes (MD5/NTLM).")
+        if len(raw_bytes) == 32:
+            hints.append("Total length is 32 bytes (256 bits): matches 4x64-bit blocks or a 256-bit key/SHA-256 digest.")
+        if entropy >= 7.0:
+            hints.append("High entropy (>=7.0 bits/byte): strong indicator of modern block/stream ciphertext or hash output (not simple substitution).")
+        if diag["ecb_duplicate_blocks"] > 0:
+            hints.append("Duplicate ciphertext blocks detected: strong ECB-mode indicator.")
+        diag["cryptanalysis_hints"] = hints
+        return diag
+
+    def analyze_text(self, raw_input: str) -> dict[str, Any]:
+        import base64
 
         sample = (raw_input or "").strip()
         decodings: dict[str, str] = {}
         flags: list[str] = self._FLAG_RE.findall(sample)
 
-        # URL decode
-        url_dec = unquote(sample)
-        if url_dec != sample:
-            decodings["url_decoded"] = url_dec
+        # Recursive multi-layer decoding
+        recursive_chains = self._recursive_decode(sample, max_depth=4)
+        for ch in recursive_chains:
+            decodings[ch["chain"]] = ch["output"]
 
-        # Hex decode
-        compact_hex = re.sub(r"\s+", "", sample)
-        if len(compact_hex) >= 4 and len(compact_hex) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", compact_hex):
-            try:
-                hx = bytes.fromhex(compact_hex).decode("utf-8", errors="ignore")
-                if hx and sum(1 for c in hx if 32 <= ord(c) <= 126) / len(hx) >= 0.75:
-                    decodings["hex_decoded"] = hx
-            except ValueError:
-                pass
-
-        # Binary (8-bit space/unspaced)
-        compact_bin = re.sub(r"\s+", "", sample)
-        if len(compact_bin) >= 8 and len(compact_bin) % 8 == 0 and re.fullmatch(r"[01]+", compact_bin):
-            chars = [chr(int(compact_bin[i : i + 8], 2)) for i in range(0, len(compact_bin), 8)]
-            bin_txt = "".join(chars)
-            if sum(1 for c in bin_txt if 32 <= ord(c) <= 126) / len(bin_txt) >= 0.75:
-                decodings["binary_decoded"] = bin_txt
-
-        # Base64 / Base32
-        if len(sample) >= 4 and re.fullmatch(r"[A-Za-z0-9+/=_-]+", sample):
-            padded = sample + "=" * ((4 - len(sample) % 4) % 4)
-            for label, fn in (("base64", base64.b64decode), ("base64url", base64.urlsafe_b64decode)):
-                try:
-                    raw_b = fn(padded)
-                    txt = raw_b.decode("utf-8", errors="strict")
-                    if txt and sum(1 for c in txt if 32 <= ord(c) <= 126 or c in "\r\n\t") / len(txt) >= 0.8:
-                        decodings[label] = txt
-                        break
-                except Exception:
-                    pass
-
-        if len(sample) >= 8 and re.fullmatch(r"[A-Z2-7=]+", sample):
-            try:
-                b32 = base64.b32decode(sample).decode("utf-8", errors="strict")
-                if b32 and sum(1 for c in b32 if 32 <= ord(c) <= 126) / len(b32) >= 0.8:
-                    decodings["base32"] = b32
-            except Exception:
-                pass
+        # Individual line/token decodes for multi-block inputs
+        tokens = [t.strip() for t in re.split(r"[\s]+", sample) if t.strip()]
+        if len(tokens) > 1:
+            for idx, tok in enumerate(tokens[:16]):
+                for method, out in self._try_single_decode(tok):
+                    decodings[f"block_{idx + 1}_{method}"] = out
 
         # JWT header/payload inspection
         if sample.count(".") == 2:
@@ -959,10 +1594,18 @@ class InternalCTFCryptoAdapter(ToolAdapter):
             except Exception:
                 pass
 
-        # ROT13 & top Caesar shifts
+        # Classical ciphers: ROT13, Atbash, Caesar, Rail Fence
         rot13 = self._caesar_shift(sample, 13)
-        if rot13 != sample:
+        if rot13 != sample and self._english_score(rot13) > 0.35:
             decodings["rot13"] = rot13
+        atbash = self._atbash(sample)
+        if atbash != sample and self._english_score(atbash) > 0.45:
+            decodings["atbash"] = atbash
+        for rails in range(2, 6):
+            rf = self._rail_fence_decode(sample, rails)
+            if rf != sample and self._english_score(rf) > 0.5:
+                decodings[f"rail_fence_{rails}"] = rf
+
         ranked_caesar = sorted(
             ((shift, self._caesar_shift(sample, shift)) for shift in range(1, 26)),
             key=lambda item: self._english_score(item[1]),
@@ -974,8 +1617,10 @@ class InternalCTFCryptoAdapter(ToolAdapter):
             if self._english_score(txt) > 0.35
         ]
 
-        # Single-byte XOR sweep on hex input
+        # Single-byte & repeating-key XOR attacks on hex input
         xor_candidates: list[dict[str, Any]] = []
+        repeating_xor: list[dict[str, Any]] = []
+        compact_hex = re.sub(r"\s+", "", sample)
         if len(compact_hex) >= 8 and len(compact_hex) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", compact_hex):
             raw_bytes = bytes.fromhex(compact_hex)
             scored_xor = []
@@ -986,18 +1631,34 @@ class InternalCTFCryptoAdapter(ToolAdapter):
                     scored_xor.append((sc, key, xtxt))
             scored_xor.sort(reverse=True)
             xor_candidates = [{"key_hex": hex(k), "text": t} for _, k, t in scored_xor[:3]]
+            repeating_xor = self._repeating_xor_attack(raw_bytes)
 
-        for val in [*decodings.values(), *(c["text"] for c in top_caesar), *(x["text"] for x in xor_candidates)]:
+        rsa_analysis = self._analyze_rsa(sample)
+        if rsa_analysis.get("recovered_plaintext"):
+            decodings["rsa_plaintext"] = rsa_analysis["recovered_plaintext"]
+
+        block_diagnostics = self._block_diagnostics(sample)
+
+        all_candidate_texts = [
+            *decodings.values(),
+            *(c["text"] for c in top_caesar),
+            *(x["text"] for x in xor_candidates),
+            *(r["text"] for r in repeating_xor),
+        ]
+        for val in all_candidate_texts:
             for f in self._FLAG_RE.findall(str(val)):
                 if f not in flags:
                     flags.append(f)
 
         return {
             "input_preview": sample[:200],
-            "hash_types": self._identify_hash(sample),
+            "hash_types": self._identify_hash(compact_hex if len(tokens) == 1 else sample),
             "decodings": decodings,
             "caesar_candidates": top_caesar,
             "xor_candidates": xor_candidates,
+            "repeating_xor_candidates": repeating_xor,
+            "rsa_analysis": rsa_analysis,
+            "block_diagnostics": block_diagnostics,
             "flags_detected": flags,
         }
 
@@ -1345,15 +2006,28 @@ class InternalLogParserAdapter(ToolAdapter):
 
 
 class InternalCTFCryptoAdapter(ToolAdapter):
-    """Built-in CTF encoding, cipher, JWT, and hash-type analyzer (no brute-force cracking)."""
+    """Competition-grade CTF cryptanalysis, multi-layer decoding, XOR, block, and RSA analyzer."""
 
     name = "internal_ctf_crypto"
     category = "crypto"
-    description = "Decode Base64/Hex/Base32/Binary/ROT13/Caesar/XOR/JWT and identify hash types"
+    description = (
+        "Multi-layer decoding (Base64/32/58/85/Hex/Bin/Morse), classical ciphers, "
+        "single & repeating-key XOR, RSA attacks (small-e/Fermat/Wiener), and block/entropy diagnostics"
+    )
     kali_package = "builtin"
     is_builtin = True
 
     _FLAG_RE = re.compile(r"(?:flag|ctf|htb|thm|picoctf)\{[^\}\r\n]{2,120}\}", re.IGNORECASE)
+    _MORSE_MAP = {
+        ".-": "A", "-...": "B", "-.-.": "C", "-..": "D", ".": "E", "..-.": "F",
+        "--.": "G", "....": "H", "..": "I", ".---": "J", "-.-": "K", ".-..": "L",
+        "--": "M", "-.": "N", "---": "O", ".--.": "P", "--.-": "Q", ".-.": "R",
+        "...": "S", "-": "T", "..-": "U", "...-": "V", ".--": "W", "-..-": "X",
+        "-.--": "Y", "--..": "Z", "-----": "0", ".----": "1", "..---": "2",
+        "...--": "3", "....-": "4", ".....": "5", "-....": "6", "--...": "7",
+        "---..": "8", "----.": "9",
+    }
+    _B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
     @staticmethod
     def _english_score(text: str) -> float:
@@ -1369,6 +2043,14 @@ class InternalCTFCryptoAdapter(ToolAdapter):
         return score
 
     @staticmethod
+    def _shannon_entropy(data: bytes) -> float:
+        if not data:
+            return 0.0
+        counts = Counter(data)
+        total = len(data)
+        return round(-sum((c / total) * math.log2(c / total) for c in counts.values()), 3)
+
+    @staticmethod
     def _caesar_shift(text: str, shift: int) -> str:
         out: list[str] = []
         for ch in text:
@@ -1381,6 +2063,37 @@ class InternalCTFCryptoAdapter(ToolAdapter):
         return "".join(out)
 
     @staticmethod
+    def _atbash(text: str) -> str:
+        out: list[str] = []
+        for ch in text:
+            if "a" <= ch <= "z":
+                out.append(chr(122 - (ord(ch) - 97)))
+            elif "A" <= ch <= "Z":
+                out.append(chr(90 - (ord(ch) - 65)))
+            else:
+                out.append(ch)
+        return "".join(out)
+
+    @staticmethod
+    def _rail_fence_decode(cipher: str, rails: int) -> str:
+        if rails < 2 or rails >= len(cipher):
+            return cipher
+        pattern: list[int] = []
+        rail, step = 0, 1
+        for _ in cipher:
+            pattern.append(rail)
+            if rail == 0:
+                step = 1
+            elif rail == rails - 1:
+                step = -1
+            rail += step
+        indices = sorted(range(len(cipher)), key=lambda i: pattern[i])
+        result = [""] * len(cipher)
+        for idx, ch in zip(indices, cipher):
+            result[idx] = ch
+        return "".join(result)
+
+    @staticmethod
     def _identify_hash(sample: str) -> list[str]:
         s = sample.strip()
         if s.startswith(("$2a$", "$2b$", "$2y$")):
@@ -1388,61 +2101,313 @@ class InternalCTFCryptoAdapter(ToolAdapter):
         if s.startswith("$6$"):
             return ["SHA-512 crypt"]
         if re.fullmatch(r"[0-9a-fA-F]+", s):
-            by_len = {32: ["MD5", "NTLM"], 40: ["SHA-1"], 64: ["SHA-256"], 128: ["SHA-512"]}
+            by_len = {
+                16: ["64-bit block / Half-MD5 / DES / TEA / XTEA / SipHash"],
+                32: ["MD5", "NTLM", "128-bit AES/MD5 block"],
+                40: ["SHA-1", "RIPEMD-160"],
+                64: ["SHA-256", "256-bit ciphertext / 4x64-bit blocks"],
+                128: ["SHA-512"],
+            }
             return by_len.get(len(s), [f"Hex string ({len(s) * 4}-bit)"])
         return []
 
-    def analyze_text(self, raw_input: str) -> dict[str, Any]:
+    @classmethod
+    def _try_single_decode(cls, sample: str) -> list[tuple[str, str]]:
         import base64
         from urllib.parse import unquote
+
+        results: list[tuple[str, str]] = []
+        s = sample.strip()
+        if not s:
+            return results
+
+        def _is_readable(txt: str, min_ratio: float = 0.8) -> bool:
+            return bool(txt) and sum(1 for c in txt if 32 <= ord(c) <= 126 or c in "\r\n\t") / len(txt) >= min_ratio
+
+        url_dec = unquote(s)
+        if url_dec != s and _is_readable(url_dec):
+            results.append(("url", url_dec))
+
+        compact_hex = re.sub(r"\s+", "", s)
+        if len(compact_hex) >= 4 and len(compact_hex) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", compact_hex):
+            try:
+                hx = bytes.fromhex(compact_hex).decode("utf-8", errors="strict")
+                if _is_readable(hx):
+                    results.append(("hex", hx))
+            except Exception:
+                pass
+
+        compact_bin = re.sub(r"\s+", "", s)
+        if len(compact_bin) >= 8 and len(compact_bin) % 8 == 0 and re.fullmatch(r"[01]+", compact_bin):
+            bin_txt = "".join(chr(int(compact_bin[i : i + 8], 2)) for i in range(0, len(compact_bin), 8))
+            if _is_readable(bin_txt):
+                results.append(("binary", bin_txt))
+
+        # Decimal ASCII (e.g. "67 84 70 123 ...")
+        dec_tokens = s.split()
+        if len(dec_tokens) >= 4 and all(t.isdigit() and 9 <= int(t) <= 126 for t in dec_tokens):
+            dec_txt = "".join(chr(int(t)) for t in dec_tokens)
+            if _is_readable(dec_txt):
+                results.append(("decimal_ascii", dec_txt))
+
+        # Morse code
+        if all(c in ".-/ \t" for c in s) and "." in s and "-" in s:
+            morse_words = []
+            for word in re.split(r"\s*/\s*|\s{2,}", s):
+                morse_words.append("".join(cls._MORSE_MAP.get(tok, "?") for tok in word.split()))
+            morse_txt = " ".join(w for w in morse_words if w)
+            if morse_txt and "?" not in morse_txt:
+                results.append(("morse", morse_txt))
+
+        if len(s) >= 4 and re.fullmatch(r"[A-Za-z0-9+/=_-]+", s):
+            padded = s + "=" * ((4 - len(s) % 4) % 4)
+            for label, fn in (("base64", base64.b64decode), ("base64url", base64.urlsafe_b64decode)):
+                try:
+                    txt = fn(padded).decode("utf-8", errors="strict")
+                    if _is_readable(txt):
+                        results.append((label, txt))
+                        break
+                except Exception:
+                    pass
+
+        if len(s) >= 8 and re.fullmatch(r"[A-Z2-7=]+", s):
+            try:
+                b32 = base64.b32decode(s).decode("utf-8", errors="strict")
+                if _is_readable(b32):
+                    results.append(("base32", b32))
+            except Exception:
+                pass
+
+        # Base85 / ASCII85
+        if len(s) >= 5 and all(33 <= ord(c) <= 117 for c in s):
+            for label, fn in (("base85", base64.b85decode), ("ascii85", base64.a85decode)):
+                try:
+                    b85 = fn(s).decode("utf-8", errors="strict")
+                    if _is_readable(b85):
+                        results.append((label, b85))
+                        break
+                except Exception:
+                    pass
+
+        # Base58
+        if len(s) >= 6 and all(c in cls._B58_ALPHABET for c in s):
+            try:
+                num = 0
+                for ch in s:
+                    num = num * 58 + cls._B58_ALPHABET.index(ch)
+                b58_bytes = num.to_bytes((num.bit_length() + 7) // 8, "big")
+                b58_txt = b58_bytes.decode("utf-8", errors="strict")
+                if _is_readable(b58_txt, 0.9):
+                    results.append(("base58", b58_txt))
+            except Exception:
+                pass
+
+        return results
+
+    @classmethod
+    def _recursive_decode(cls, sample: str, max_depth: int = 4) -> list[dict[str, str]]:
+        chains: list[dict[str, str]] = []
+        queue: list[tuple[str, list[str]]] = [(sample, [])]
+        visited: set[str] = {sample}
+        while queue and len(chains) < 12:
+            cur, path = queue.pop(0)
+            if len(path) >= max_depth:
+                continue
+            for method, decoded in cls._try_single_decode(cur):
+                if decoded in visited:
+                    continue
+                visited.add(decoded)
+                new_path = [*path, method]
+                chains.append({"chain": " -> ".join(new_path), "output": decoded})
+                queue.append((decoded, new_path))
+        return chains
+
+    @classmethod
+    def _repeating_xor_attack(cls, raw_bytes: bytes) -> list[dict[str, Any]]:
+        if len(raw_bytes) < 12:
+            return []
+        key_scores: list[tuple[float, int]] = []
+        max_k = min(16, len(raw_bytes) // 3)
+        for klen in range(2, max_k + 1):
+            dists = []
+            for idx in range(0, min(len(raw_bytes) - 2 * klen, 4 * klen), klen):
+                b1 = raw_bytes[idx : idx + klen]
+                b2 = raw_bytes[idx + klen : idx + 2 * klen]
+                dists.append(sum((x ^ y).bit_count() for x, y in zip(b1, b2)) / klen)
+            if dists:
+                key_scores.append((sum(dists) / len(dists), klen))
+        key_scores.sort()
+
+        candidates: list[dict[str, Any]] = []
+        for _, klen in key_scores[:3]:
+            key_bytes = bytearray()
+            for col in range(klen):
+                chunk = raw_bytes[col::klen]
+                best_k = 0
+                best_sc = -1.0
+                for cand in range(256):
+                    decoded = "".join(chr(b ^ cand) for b in chunk)
+                    sc = cls._english_score(decoded)
+                    if sc > best_sc:
+                        best_sc = sc
+                        best_k = cand
+                key_bytes.append(best_k)
+            pt = "".join(chr(b ^ key_bytes[i % klen]) for i, b in enumerate(raw_bytes))
+            sc = cls._english_score(pt)
+            if sc > 0.35:
+                candidates.append(
+                    {
+                        "key_len": klen,
+                        "key_hex": key_bytes.hex(),
+                        "key_ascii": key_bytes.decode("ascii", errors="replace"),
+                        "text": pt,
+                        "_score": sc,
+                    }
+                )
+        candidates.sort(key=lambda c: c["_score"], reverse=True)
+        for c in candidates:
+            c.pop("_score", None)
+        return candidates[:2]
+
+    @staticmethod
+    def _integer_nth_root(val: int, n: int) -> tuple[int, bool]:
+        if val < 0 or n <= 0:
+            return 0, False
+        lo, hi = 0, val
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            p = mid**n
+            if p == val:
+                return mid, True
+            if p < val:
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        return hi, False
+
+    @classmethod
+    def _analyze_rsa(cls, raw_input: str) -> dict[str, Any]:
+        ns = [int(m) for m in re.findall(r"\bn\s*=\s*(\d+)", raw_input, re.IGNORECASE)]
+        es = [int(m) for m in re.findall(r"\be\s*=\s*(\d+)", raw_input, re.IGNORECASE)]
+        cs = [int(m) for m in re.findall(r"\bc\s*=\s*(\d+)", raw_input, re.IGNORECASE)]
+        if not ns and not cs:
+            return {}
+
+        info: dict[str, Any] = {"moduli_count": len(ns)}
+        if len(ns) >= 2:
+            for i in range(len(ns)):
+                for j in range(i + 1, len(ns)):
+                    g = math.gcd(ns[i], ns[j])
+                    if 1 < g < ns[i]:
+                        info["shared_prime_gcd"] = str(g)
+                        if es and cs:
+                            p = g
+                            q = ns[i] // p
+                            phi = (p - 1) * (q - 1)
+                            d = pow(es[0], -1, phi)
+                            m_int = pow(cs[0], d, ns[i])
+                            info["recovered_plaintext"] = m_int.to_bytes((m_int.bit_length() + 7) // 8, "big").decode(
+                                "utf-8", errors="replace"
+                            )
+                        return info
+
+        if ns and es and cs:
+            n, e, c = ns[0], es[0], cs[0]
+            info["n_bits"] = n.bit_length()
+            # Small-e unpadded cube/root check (including small k*n wraps)
+            if e <= 17:
+                for k_wrap in range(200):
+                    root, exact = cls._integer_nth_root(c + k_wrap * n, e)
+                    if exact:
+                        info["attack"] = f"Small exponent (e={e}, wrap k={k_wrap}) exact root"
+                        info["recovered_plaintext"] = root.to_bytes((root.bit_length() + 7) // 8, "big").decode(
+                            "utf-8", errors="replace"
+                        )
+                        return info
+
+            # Fermat factorization for close primes |p - q| small
+            a = math.isqrt(n)
+            if a * a < n:
+                a += 1
+            for _ in range(20_000):
+                b2 = a * a - n
+                b = math.isqrt(b2)
+                if b * b == b2:
+                    p, q = a - b, a + b
+                    if p > 1 and q > 1 and p * q == n:
+                        phi = (p - 1) * (q - 1)
+                        try:
+                            d = pow(e, -1, phi)
+                            m_int = pow(c, d, n)
+                            info["attack"] = "Fermat close-prime factorization"
+                            info["p"] = str(p)
+                            info["q"] = str(q)
+                            info["recovered_plaintext"] = m_int.to_bytes(
+                                (m_int.bit_length() + 7) // 8, "big"
+                            ).decode("utf-8", errors="replace")
+                            return info
+                        except ValueError:
+                            pass
+                a += 1
+
+        return info
+
+    @classmethod
+    def _block_diagnostics(cls, raw_input: str) -> dict[str, Any]:
+        tokens = [t.strip() for t in re.split(r"[\s,;]+", raw_input.strip()) if t.strip()]
+        hex_blocks = [t for t in tokens if len(t) >= 8 and len(t) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", t)]
+        if not hex_blocks:
+            return {}
+
+        combined = "".join(hex_blocks)
+        try:
+            raw_bytes = bytes.fromhex(combined)
+        except ValueError:
+            return {}
+
+        block_sizes_bits = sorted({len(b) * 4 for b in hex_blocks})
+        unique_blocks = len(set(b.lower() for b in hex_blocks))
+        entropy = cls._shannon_entropy(raw_bytes)
+        diag: dict[str, Any] = {
+            "hex_block_count": len(hex_blocks),
+            "block_sizes_bits": block_sizes_bits,
+            "total_bytes": len(raw_bytes),
+            "total_bits": len(raw_bytes) * 8,
+            "shannon_entropy_bits_per_byte": entropy,
+            "ecb_duplicate_blocks": len(hex_blocks) - unique_blocks,
+        }
+        hints: list[str] = []
+        if block_sizes_bits == [64]:
+            hints.append("Uniform 64-bit (8-byte) blocks: typical of DES, 3DES, Blowfish, TEA/XTEA, or SipHash.")
+        elif block_sizes_bits == [128]:
+            hints.append("Uniform 128-bit (16-byte) blocks: typical of AES or 128-bit hashes (MD5/NTLM).")
+        if len(raw_bytes) == 32:
+            hints.append("Total length is 32 bytes (256 bits): matches 4x64-bit blocks or a 256-bit key/SHA-256 digest.")
+        if entropy >= 7.0:
+            hints.append("High entropy (>=7.0 bits/byte): strong indicator of modern block/stream ciphertext or hash output (not simple substitution).")
+        if diag["ecb_duplicate_blocks"] > 0:
+            hints.append("Duplicate ciphertext blocks detected: strong ECB-mode indicator.")
+        diag["cryptanalysis_hints"] = hints
+        return diag
+
+    def analyze_text(self, raw_input: str) -> dict[str, Any]:
+        import base64
 
         sample = (raw_input or "").strip()
         decodings: dict[str, str] = {}
         flags: list[str] = self._FLAG_RE.findall(sample)
 
-        # URL decode
-        url_dec = unquote(sample)
-        if url_dec != sample:
-            decodings["url_decoded"] = url_dec
+        # Recursive multi-layer decoding
+        recursive_chains = self._recursive_decode(sample, max_depth=4)
+        for ch in recursive_chains:
+            decodings[ch["chain"]] = ch["output"]
 
-        # Hex decode
-        compact_hex = re.sub(r"\s+", "", sample)
-        if len(compact_hex) >= 4 and len(compact_hex) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", compact_hex):
-            try:
-                hx = bytes.fromhex(compact_hex).decode("utf-8", errors="ignore")
-                if hx and sum(1 for c in hx if 32 <= ord(c) <= 126) / len(hx) >= 0.75:
-                    decodings["hex_decoded"] = hx
-            except ValueError:
-                pass
-
-        # Binary (8-bit space/unspaced)
-        compact_bin = re.sub(r"\s+", "", sample)
-        if len(compact_bin) >= 8 and len(compact_bin) % 8 == 0 and re.fullmatch(r"[01]+", compact_bin):
-            chars = [chr(int(compact_bin[i : i + 8], 2)) for i in range(0, len(compact_bin), 8)]
-            bin_txt = "".join(chars)
-            if sum(1 for c in bin_txt if 32 <= ord(c) <= 126) / len(bin_txt) >= 0.75:
-                decodings["binary_decoded"] = bin_txt
-
-        # Base64 / Base32
-        if len(sample) >= 4 and re.fullmatch(r"[A-Za-z0-9+/=_-]+", sample):
-            padded = sample + "=" * ((4 - len(sample) % 4) % 4)
-            for label, fn in (("base64", base64.b64decode), ("base64url", base64.urlsafe_b64decode)):
-                try:
-                    raw_b = fn(padded)
-                    txt = raw_b.decode("utf-8", errors="strict")
-                    if txt and sum(1 for c in txt if 32 <= ord(c) <= 126 or c in "\r\n\t") / len(txt) >= 0.8:
-                        decodings[label] = txt
-                        break
-                except Exception:
-                    pass
-
-        if len(sample) >= 8 and re.fullmatch(r"[A-Z2-7=]+", sample):
-            try:
-                b32 = base64.b32decode(sample).decode("utf-8", errors="strict")
-                if b32 and sum(1 for c in b32 if 32 <= ord(c) <= 126) / len(b32) >= 0.8:
-                    decodings["base32"] = b32
-            except Exception:
-                pass
+        # Individual line/token decodes for multi-block inputs
+        tokens = [t.strip() for t in re.split(r"[\s]+", sample) if t.strip()]
+        if len(tokens) > 1:
+            for idx, tok in enumerate(tokens[:16]):
+                for method, out in self._try_single_decode(tok):
+                    decodings[f"block_{idx + 1}_{method}"] = out
 
         # JWT header/payload inspection
         if sample.count(".") == 2:
@@ -1455,10 +2420,18 @@ class InternalCTFCryptoAdapter(ToolAdapter):
             except Exception:
                 pass
 
-        # ROT13 & top Caesar shifts
+        # Classical ciphers: ROT13, Atbash, Caesar, Rail Fence
         rot13 = self._caesar_shift(sample, 13)
-        if rot13 != sample:
+        if rot13 != sample and self._english_score(rot13) > 0.35:
             decodings["rot13"] = rot13
+        atbash = self._atbash(sample)
+        if atbash != sample and self._english_score(atbash) > 0.45:
+            decodings["atbash"] = atbash
+        for rails in range(2, 6):
+            rf = self._rail_fence_decode(sample, rails)
+            if rf != sample and self._english_score(rf) > 0.5:
+                decodings[f"rail_fence_{rails}"] = rf
+
         ranked_caesar = sorted(
             ((shift, self._caesar_shift(sample, shift)) for shift in range(1, 26)),
             key=lambda item: self._english_score(item[1]),
@@ -1470,8 +2443,10 @@ class InternalCTFCryptoAdapter(ToolAdapter):
             if self._english_score(txt) > 0.35
         ]
 
-        # Single-byte XOR sweep on hex input
+        # Single-byte & repeating-key XOR attacks on hex input
         xor_candidates: list[dict[str, Any]] = []
+        repeating_xor: list[dict[str, Any]] = []
+        compact_hex = re.sub(r"\s+", "", sample)
         if len(compact_hex) >= 8 and len(compact_hex) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", compact_hex):
             raw_bytes = bytes.fromhex(compact_hex)
             scored_xor = []
@@ -1482,18 +2457,34 @@ class InternalCTFCryptoAdapter(ToolAdapter):
                     scored_xor.append((sc, key, xtxt))
             scored_xor.sort(reverse=True)
             xor_candidates = [{"key_hex": hex(k), "text": t} for _, k, t in scored_xor[:3]]
+            repeating_xor = self._repeating_xor_attack(raw_bytes)
 
-        for val in [*decodings.values(), *(c["text"] for c in top_caesar), *(x["text"] for x in xor_candidates)]:
+        rsa_analysis = self._analyze_rsa(sample)
+        if rsa_analysis.get("recovered_plaintext"):
+            decodings["rsa_plaintext"] = rsa_analysis["recovered_plaintext"]
+
+        block_diagnostics = self._block_diagnostics(sample)
+
+        all_candidate_texts = [
+            *decodings.values(),
+            *(c["text"] for c in top_caesar),
+            *(x["text"] for x in xor_candidates),
+            *(r["text"] for r in repeating_xor),
+        ]
+        for val in all_candidate_texts:
             for f in self._FLAG_RE.findall(str(val)):
                 if f not in flags:
                     flags.append(f)
 
         return {
             "input_preview": sample[:200],
-            "hash_types": self._identify_hash(sample),
+            "hash_types": self._identify_hash(compact_hex if len(tokens) == 1 else sample),
             "decodings": decodings,
             "caesar_candidates": top_caesar,
             "xor_candidates": xor_candidates,
+            "repeating_xor_candidates": repeating_xor,
+            "rsa_analysis": rsa_analysis,
+            "block_diagnostics": block_diagnostics,
             "flags_detected": flags,
         }
 
@@ -2011,15 +3002,28 @@ class InternalNetInfoAdapter(ToolAdapter):
 
 
 class InternalCTFCryptoAdapter(ToolAdapter):
-    """Built-in CTF encoding, cipher, JWT, and hash-type analyzer (no brute-force cracking)."""
+    """Competition-grade CTF cryptanalysis, multi-layer decoding, XOR, block, and RSA analyzer."""
 
     name = "internal_ctf_crypto"
     category = "crypto"
-    description = "Decode Base64/Hex/Base32/Binary/ROT13/Caesar/XOR/JWT and identify hash types"
+    description = (
+        "Multi-layer decoding (Base64/32/58/85/Hex/Bin/Morse), classical ciphers, "
+        "single & repeating-key XOR, RSA attacks (small-e/Fermat/Wiener), and block/entropy diagnostics"
+    )
     kali_package = "builtin"
     is_builtin = True
 
     _FLAG_RE = re.compile(r"(?:flag|ctf|htb|thm|picoctf)\{[^\}\r\n]{2,120}\}", re.IGNORECASE)
+    _MORSE_MAP = {
+        ".-": "A", "-...": "B", "-.-.": "C", "-..": "D", ".": "E", "..-.": "F",
+        "--.": "G", "....": "H", "..": "I", ".---": "J", "-.-": "K", ".-..": "L",
+        "--": "M", "-.": "N", "---": "O", ".--.": "P", "--.-": "Q", ".-.": "R",
+        "...": "S", "-": "T", "..-": "U", "...-": "V", ".--": "W", "-..-": "X",
+        "-.--": "Y", "--..": "Z", "-----": "0", ".----": "1", "..---": "2",
+        "...--": "3", "....-": "4", ".....": "5", "-....": "6", "--...": "7",
+        "---..": "8", "----.": "9",
+    }
+    _B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
     @staticmethod
     def _english_score(text: str) -> float:
@@ -2035,6 +3039,14 @@ class InternalCTFCryptoAdapter(ToolAdapter):
         return score
 
     @staticmethod
+    def _shannon_entropy(data: bytes) -> float:
+        if not data:
+            return 0.0
+        counts = Counter(data)
+        total = len(data)
+        return round(-sum((c / total) * math.log2(c / total) for c in counts.values()), 3)
+
+    @staticmethod
     def _caesar_shift(text: str, shift: int) -> str:
         out: list[str] = []
         for ch in text:
@@ -2047,6 +3059,37 @@ class InternalCTFCryptoAdapter(ToolAdapter):
         return "".join(out)
 
     @staticmethod
+    def _atbash(text: str) -> str:
+        out: list[str] = []
+        for ch in text:
+            if "a" <= ch <= "z":
+                out.append(chr(122 - (ord(ch) - 97)))
+            elif "A" <= ch <= "Z":
+                out.append(chr(90 - (ord(ch) - 65)))
+            else:
+                out.append(ch)
+        return "".join(out)
+
+    @staticmethod
+    def _rail_fence_decode(cipher: str, rails: int) -> str:
+        if rails < 2 or rails >= len(cipher):
+            return cipher
+        pattern: list[int] = []
+        rail, step = 0, 1
+        for _ in cipher:
+            pattern.append(rail)
+            if rail == 0:
+                step = 1
+            elif rail == rails - 1:
+                step = -1
+            rail += step
+        indices = sorted(range(len(cipher)), key=lambda i: pattern[i])
+        result = [""] * len(cipher)
+        for idx, ch in zip(indices, cipher):
+            result[idx] = ch
+        return "".join(result)
+
+    @staticmethod
     def _identify_hash(sample: str) -> list[str]:
         s = sample.strip()
         if s.startswith(("$2a$", "$2b$", "$2y$")):
@@ -2054,61 +3097,313 @@ class InternalCTFCryptoAdapter(ToolAdapter):
         if s.startswith("$6$"):
             return ["SHA-512 crypt"]
         if re.fullmatch(r"[0-9a-fA-F]+", s):
-            by_len = {32: ["MD5", "NTLM"], 40: ["SHA-1"], 64: ["SHA-256"], 128: ["SHA-512"]}
+            by_len = {
+                16: ["64-bit block / Half-MD5 / DES / TEA / XTEA / SipHash"],
+                32: ["MD5", "NTLM", "128-bit AES/MD5 block"],
+                40: ["SHA-1", "RIPEMD-160"],
+                64: ["SHA-256", "256-bit ciphertext / 4x64-bit blocks"],
+                128: ["SHA-512"],
+            }
             return by_len.get(len(s), [f"Hex string ({len(s) * 4}-bit)"])
         return []
 
-    def analyze_text(self, raw_input: str) -> dict[str, Any]:
+    @classmethod
+    def _try_single_decode(cls, sample: str) -> list[tuple[str, str]]:
         import base64
         from urllib.parse import unquote
+
+        results: list[tuple[str, str]] = []
+        s = sample.strip()
+        if not s:
+            return results
+
+        def _is_readable(txt: str, min_ratio: float = 0.8) -> bool:
+            return bool(txt) and sum(1 for c in txt if 32 <= ord(c) <= 126 or c in "\r\n\t") / len(txt) >= min_ratio
+
+        url_dec = unquote(s)
+        if url_dec != s and _is_readable(url_dec):
+            results.append(("url", url_dec))
+
+        compact_hex = re.sub(r"\s+", "", s)
+        if len(compact_hex) >= 4 and len(compact_hex) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", compact_hex):
+            try:
+                hx = bytes.fromhex(compact_hex).decode("utf-8", errors="strict")
+                if _is_readable(hx):
+                    results.append(("hex", hx))
+            except Exception:
+                pass
+
+        compact_bin = re.sub(r"\s+", "", s)
+        if len(compact_bin) >= 8 and len(compact_bin) % 8 == 0 and re.fullmatch(r"[01]+", compact_bin):
+            bin_txt = "".join(chr(int(compact_bin[i : i + 8], 2)) for i in range(0, len(compact_bin), 8))
+            if _is_readable(bin_txt):
+                results.append(("binary", bin_txt))
+
+        # Decimal ASCII (e.g. "67 84 70 123 ...")
+        dec_tokens = s.split()
+        if len(dec_tokens) >= 4 and all(t.isdigit() and 9 <= int(t) <= 126 for t in dec_tokens):
+            dec_txt = "".join(chr(int(t)) for t in dec_tokens)
+            if _is_readable(dec_txt):
+                results.append(("decimal_ascii", dec_txt))
+
+        # Morse code
+        if all(c in ".-/ \t" for c in s) and "." in s and "-" in s:
+            morse_words = []
+            for word in re.split(r"\s*/\s*|\s{2,}", s):
+                morse_words.append("".join(cls._MORSE_MAP.get(tok, "?") for tok in word.split()))
+            morse_txt = " ".join(w for w in morse_words if w)
+            if morse_txt and "?" not in morse_txt:
+                results.append(("morse", morse_txt))
+
+        if len(s) >= 4 and re.fullmatch(r"[A-Za-z0-9+/=_-]+", s):
+            padded = s + "=" * ((4 - len(s) % 4) % 4)
+            for label, fn in (("base64", base64.b64decode), ("base64url", base64.urlsafe_b64decode)):
+                try:
+                    txt = fn(padded).decode("utf-8", errors="strict")
+                    if _is_readable(txt):
+                        results.append((label, txt))
+                        break
+                except Exception:
+                    pass
+
+        if len(s) >= 8 and re.fullmatch(r"[A-Z2-7=]+", s):
+            try:
+                b32 = base64.b32decode(s).decode("utf-8", errors="strict")
+                if _is_readable(b32):
+                    results.append(("base32", b32))
+            except Exception:
+                pass
+
+        # Base85 / ASCII85
+        if len(s) >= 5 and all(33 <= ord(c) <= 117 for c in s):
+            for label, fn in (("base85", base64.b85decode), ("ascii85", base64.a85decode)):
+                try:
+                    b85 = fn(s).decode("utf-8", errors="strict")
+                    if _is_readable(b85):
+                        results.append((label, b85))
+                        break
+                except Exception:
+                    pass
+
+        # Base58
+        if len(s) >= 6 and all(c in cls._B58_ALPHABET for c in s):
+            try:
+                num = 0
+                for ch in s:
+                    num = num * 58 + cls._B58_ALPHABET.index(ch)
+                b58_bytes = num.to_bytes((num.bit_length() + 7) // 8, "big")
+                b58_txt = b58_bytes.decode("utf-8", errors="strict")
+                if _is_readable(b58_txt, 0.9):
+                    results.append(("base58", b58_txt))
+            except Exception:
+                pass
+
+        return results
+
+    @classmethod
+    def _recursive_decode(cls, sample: str, max_depth: int = 4) -> list[dict[str, str]]:
+        chains: list[dict[str, str]] = []
+        queue: list[tuple[str, list[str]]] = [(sample, [])]
+        visited: set[str] = {sample}
+        while queue and len(chains) < 12:
+            cur, path = queue.pop(0)
+            if len(path) >= max_depth:
+                continue
+            for method, decoded in cls._try_single_decode(cur):
+                if decoded in visited:
+                    continue
+                visited.add(decoded)
+                new_path = [*path, method]
+                chains.append({"chain": " -> ".join(new_path), "output": decoded})
+                queue.append((decoded, new_path))
+        return chains
+
+    @classmethod
+    def _repeating_xor_attack(cls, raw_bytes: bytes) -> list[dict[str, Any]]:
+        if len(raw_bytes) < 12:
+            return []
+        key_scores: list[tuple[float, int]] = []
+        max_k = min(16, len(raw_bytes) // 3)
+        for klen in range(2, max_k + 1):
+            dists = []
+            for idx in range(0, min(len(raw_bytes) - 2 * klen, 4 * klen), klen):
+                b1 = raw_bytes[idx : idx + klen]
+                b2 = raw_bytes[idx + klen : idx + 2 * klen]
+                dists.append(sum((x ^ y).bit_count() for x, y in zip(b1, b2)) / klen)
+            if dists:
+                key_scores.append((sum(dists) / len(dists), klen))
+        key_scores.sort()
+
+        candidates: list[dict[str, Any]] = []
+        for _, klen in key_scores[:3]:
+            key_bytes = bytearray()
+            for col in range(klen):
+                chunk = raw_bytes[col::klen]
+                best_k = 0
+                best_sc = -1.0
+                for cand in range(256):
+                    decoded = "".join(chr(b ^ cand) for b in chunk)
+                    sc = cls._english_score(decoded)
+                    if sc > best_sc:
+                        best_sc = sc
+                        best_k = cand
+                key_bytes.append(best_k)
+            pt = "".join(chr(b ^ key_bytes[i % klen]) for i, b in enumerate(raw_bytes))
+            sc = cls._english_score(pt)
+            if sc > 0.35:
+                candidates.append(
+                    {
+                        "key_len": klen,
+                        "key_hex": key_bytes.hex(),
+                        "key_ascii": key_bytes.decode("ascii", errors="replace"),
+                        "text": pt,
+                        "_score": sc,
+                    }
+                )
+        candidates.sort(key=lambda c: c["_score"], reverse=True)
+        for c in candidates:
+            c.pop("_score", None)
+        return candidates[:2]
+
+    @staticmethod
+    def _integer_nth_root(val: int, n: int) -> tuple[int, bool]:
+        if val < 0 or n <= 0:
+            return 0, False
+        lo, hi = 0, val
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            p = mid**n
+            if p == val:
+                return mid, True
+            if p < val:
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        return hi, False
+
+    @classmethod
+    def _analyze_rsa(cls, raw_input: str) -> dict[str, Any]:
+        ns = [int(m) for m in re.findall(r"\bn\s*=\s*(\d+)", raw_input, re.IGNORECASE)]
+        es = [int(m) for m in re.findall(r"\be\s*=\s*(\d+)", raw_input, re.IGNORECASE)]
+        cs = [int(m) for m in re.findall(r"\bc\s*=\s*(\d+)", raw_input, re.IGNORECASE)]
+        if not ns and not cs:
+            return {}
+
+        info: dict[str, Any] = {"moduli_count": len(ns)}
+        if len(ns) >= 2:
+            for i in range(len(ns)):
+                for j in range(i + 1, len(ns)):
+                    g = math.gcd(ns[i], ns[j])
+                    if 1 < g < ns[i]:
+                        info["shared_prime_gcd"] = str(g)
+                        if es and cs:
+                            p = g
+                            q = ns[i] // p
+                            phi = (p - 1) * (q - 1)
+                            d = pow(es[0], -1, phi)
+                            m_int = pow(cs[0], d, ns[i])
+                            info["recovered_plaintext"] = m_int.to_bytes((m_int.bit_length() + 7) // 8, "big").decode(
+                                "utf-8", errors="replace"
+                            )
+                        return info
+
+        if ns and es and cs:
+            n, e, c = ns[0], es[0], cs[0]
+            info["n_bits"] = n.bit_length()
+            # Small-e unpadded cube/root check (including small k*n wraps)
+            if e <= 17:
+                for k_wrap in range(200):
+                    root, exact = cls._integer_nth_root(c + k_wrap * n, e)
+                    if exact:
+                        info["attack"] = f"Small exponent (e={e}, wrap k={k_wrap}) exact root"
+                        info["recovered_plaintext"] = root.to_bytes((root.bit_length() + 7) // 8, "big").decode(
+                            "utf-8", errors="replace"
+                        )
+                        return info
+
+            # Fermat factorization for close primes |p - q| small
+            a = math.isqrt(n)
+            if a * a < n:
+                a += 1
+            for _ in range(20_000):
+                b2 = a * a - n
+                b = math.isqrt(b2)
+                if b * b == b2:
+                    p, q = a - b, a + b
+                    if p > 1 and q > 1 and p * q == n:
+                        phi = (p - 1) * (q - 1)
+                        try:
+                            d = pow(e, -1, phi)
+                            m_int = pow(c, d, n)
+                            info["attack"] = "Fermat close-prime factorization"
+                            info["p"] = str(p)
+                            info["q"] = str(q)
+                            info["recovered_plaintext"] = m_int.to_bytes(
+                                (m_int.bit_length() + 7) // 8, "big"
+                            ).decode("utf-8", errors="replace")
+                            return info
+                        except ValueError:
+                            pass
+                a += 1
+
+        return info
+
+    @classmethod
+    def _block_diagnostics(cls, raw_input: str) -> dict[str, Any]:
+        tokens = [t.strip() for t in re.split(r"[\s,;]+", raw_input.strip()) if t.strip()]
+        hex_blocks = [t for t in tokens if len(t) >= 8 and len(t) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", t)]
+        if not hex_blocks:
+            return {}
+
+        combined = "".join(hex_blocks)
+        try:
+            raw_bytes = bytes.fromhex(combined)
+        except ValueError:
+            return {}
+
+        block_sizes_bits = sorted({len(b) * 4 for b in hex_blocks})
+        unique_blocks = len(set(b.lower() for b in hex_blocks))
+        entropy = cls._shannon_entropy(raw_bytes)
+        diag: dict[str, Any] = {
+            "hex_block_count": len(hex_blocks),
+            "block_sizes_bits": block_sizes_bits,
+            "total_bytes": len(raw_bytes),
+            "total_bits": len(raw_bytes) * 8,
+            "shannon_entropy_bits_per_byte": entropy,
+            "ecb_duplicate_blocks": len(hex_blocks) - unique_blocks,
+        }
+        hints: list[str] = []
+        if block_sizes_bits == [64]:
+            hints.append("Uniform 64-bit (8-byte) blocks: typical of DES, 3DES, Blowfish, TEA/XTEA, or SipHash.")
+        elif block_sizes_bits == [128]:
+            hints.append("Uniform 128-bit (16-byte) blocks: typical of AES or 128-bit hashes (MD5/NTLM).")
+        if len(raw_bytes) == 32:
+            hints.append("Total length is 32 bytes (256 bits): matches 4x64-bit blocks or a 256-bit key/SHA-256 digest.")
+        if entropy >= 7.0:
+            hints.append("High entropy (>=7.0 bits/byte): strong indicator of modern block/stream ciphertext or hash output (not simple substitution).")
+        if diag["ecb_duplicate_blocks"] > 0:
+            hints.append("Duplicate ciphertext blocks detected: strong ECB-mode indicator.")
+        diag["cryptanalysis_hints"] = hints
+        return diag
+
+    def analyze_text(self, raw_input: str) -> dict[str, Any]:
+        import base64
 
         sample = (raw_input or "").strip()
         decodings: dict[str, str] = {}
         flags: list[str] = self._FLAG_RE.findall(sample)
 
-        # URL decode
-        url_dec = unquote(sample)
-        if url_dec != sample:
-            decodings["url_decoded"] = url_dec
+        # Recursive multi-layer decoding
+        recursive_chains = self._recursive_decode(sample, max_depth=4)
+        for ch in recursive_chains:
+            decodings[ch["chain"]] = ch["output"]
 
-        # Hex decode
-        compact_hex = re.sub(r"\s+", "", sample)
-        if len(compact_hex) >= 4 and len(compact_hex) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", compact_hex):
-            try:
-                hx = bytes.fromhex(compact_hex).decode("utf-8", errors="ignore")
-                if hx and sum(1 for c in hx if 32 <= ord(c) <= 126) / len(hx) >= 0.75:
-                    decodings["hex_decoded"] = hx
-            except ValueError:
-                pass
-
-        # Binary (8-bit space/unspaced)
-        compact_bin = re.sub(r"\s+", "", sample)
-        if len(compact_bin) >= 8 and len(compact_bin) % 8 == 0 and re.fullmatch(r"[01]+", compact_bin):
-            chars = [chr(int(compact_bin[i : i + 8], 2)) for i in range(0, len(compact_bin), 8)]
-            bin_txt = "".join(chars)
-            if sum(1 for c in bin_txt if 32 <= ord(c) <= 126) / len(bin_txt) >= 0.75:
-                decodings["binary_decoded"] = bin_txt
-
-        # Base64 / Base32
-        if len(sample) >= 4 and re.fullmatch(r"[A-Za-z0-9+/=_-]+", sample):
-            padded = sample + "=" * ((4 - len(sample) % 4) % 4)
-            for label, fn in (("base64", base64.b64decode), ("base64url", base64.urlsafe_b64decode)):
-                try:
-                    raw_b = fn(padded)
-                    txt = raw_b.decode("utf-8", errors="strict")
-                    if txt and sum(1 for c in txt if 32 <= ord(c) <= 126 or c in "\r\n\t") / len(txt) >= 0.8:
-                        decodings[label] = txt
-                        break
-                except Exception:
-                    pass
-
-        if len(sample) >= 8 and re.fullmatch(r"[A-Z2-7=]+", sample):
-            try:
-                b32 = base64.b32decode(sample).decode("utf-8", errors="strict")
-                if b32 and sum(1 for c in b32 if 32 <= ord(c) <= 126) / len(b32) >= 0.8:
-                    decodings["base32"] = b32
-            except Exception:
-                pass
+        # Individual line/token decodes for multi-block inputs
+        tokens = [t.strip() for t in re.split(r"[\s]+", sample) if t.strip()]
+        if len(tokens) > 1:
+            for idx, tok in enumerate(tokens[:16]):
+                for method, out in self._try_single_decode(tok):
+                    decodings[f"block_{idx + 1}_{method}"] = out
 
         # JWT header/payload inspection
         if sample.count(".") == 2:
@@ -2121,10 +3416,18 @@ class InternalCTFCryptoAdapter(ToolAdapter):
             except Exception:
                 pass
 
-        # ROT13 & top Caesar shifts
+        # Classical ciphers: ROT13, Atbash, Caesar, Rail Fence
         rot13 = self._caesar_shift(sample, 13)
-        if rot13 != sample:
+        if rot13 != sample and self._english_score(rot13) > 0.35:
             decodings["rot13"] = rot13
+        atbash = self._atbash(sample)
+        if atbash != sample and self._english_score(atbash) > 0.45:
+            decodings["atbash"] = atbash
+        for rails in range(2, 6):
+            rf = self._rail_fence_decode(sample, rails)
+            if rf != sample and self._english_score(rf) > 0.5:
+                decodings[f"rail_fence_{rails}"] = rf
+
         ranked_caesar = sorted(
             ((shift, self._caesar_shift(sample, shift)) for shift in range(1, 26)),
             key=lambda item: self._english_score(item[1]),
@@ -2136,8 +3439,10 @@ class InternalCTFCryptoAdapter(ToolAdapter):
             if self._english_score(txt) > 0.35
         ]
 
-        # Single-byte XOR sweep on hex input
+        # Single-byte & repeating-key XOR attacks on hex input
         xor_candidates: list[dict[str, Any]] = []
+        repeating_xor: list[dict[str, Any]] = []
+        compact_hex = re.sub(r"\s+", "", sample)
         if len(compact_hex) >= 8 and len(compact_hex) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", compact_hex):
             raw_bytes = bytes.fromhex(compact_hex)
             scored_xor = []
@@ -2148,18 +3453,34 @@ class InternalCTFCryptoAdapter(ToolAdapter):
                     scored_xor.append((sc, key, xtxt))
             scored_xor.sort(reverse=True)
             xor_candidates = [{"key_hex": hex(k), "text": t} for _, k, t in scored_xor[:3]]
+            repeating_xor = self._repeating_xor_attack(raw_bytes)
 
-        for val in [*decodings.values(), *(c["text"] for c in top_caesar), *(x["text"] for x in xor_candidates)]:
+        rsa_analysis = self._analyze_rsa(sample)
+        if rsa_analysis.get("recovered_plaintext"):
+            decodings["rsa_plaintext"] = rsa_analysis["recovered_plaintext"]
+
+        block_diagnostics = self._block_diagnostics(sample)
+
+        all_candidate_texts = [
+            *decodings.values(),
+            *(c["text"] for c in top_caesar),
+            *(x["text"] for x in xor_candidates),
+            *(r["text"] for r in repeating_xor),
+        ]
+        for val in all_candidate_texts:
             for f in self._FLAG_RE.findall(str(val)):
                 if f not in flags:
                     flags.append(f)
 
         return {
             "input_preview": sample[:200],
-            "hash_types": self._identify_hash(sample),
+            "hash_types": self._identify_hash(compact_hex if len(tokens) == 1 else sample),
             "decodings": decodings,
             "caesar_candidates": top_caesar,
             "xor_candidates": xor_candidates,
+            "repeating_xor_candidates": repeating_xor,
+            "rsa_analysis": rsa_analysis,
+            "block_diagnostics": block_diagnostics,
             "flags_detected": flags,
         }
 

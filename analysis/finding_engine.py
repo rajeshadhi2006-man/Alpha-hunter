@@ -220,14 +220,17 @@ class FindingEngine:
             decs = parsed.get("decodings", {})
             caesar = parsed.get("caesar_candidates", [])
             xor_hits = parsed.get("xor_candidates", [])
+            rep_xor = parsed.get("repeating_xor_candidates", [])
+            rsa_info = parsed.get("rsa_analysis", {})
+            blk_diag = parsed.get("block_diagnostics", {})
             hashes = parsed.get("hash_types", [])
-            if flags or decs or caesar or xor_hits or hashes:
+            if flags or decs or caesar or xor_hits or rep_xor or rsa_info or blk_diag or hashes:
                 findings.append(
                     {
                         "title": (
                             f"CTF Flag Pattern Decoded ({', '.join(flags[:2])})"
                             if flags
-                            else "CTF Encoding / Cipher Analysis Result"
+                            else "CTF Cryptanalysis & Block Diagnostics Result"
                         ),
                         "target_host": host or "ctf-crypto",
                         "affected_service": "ctf-crypto",
@@ -237,19 +240,22 @@ class FindingEngine:
                             f"Hash Types: {hashes or 'None'}\n"
                             f"Decodings: {decs}\n"
                             f"Caesar Top: {caesar[:2]}\n"
-                            f"XOR Top: {xor_hits[:2]}"
+                            f"XOR Top: {xor_hits[:2]}\n"
+                            f"Repeating XOR: {rep_xor[:2]}\n"
+                            f"RSA Analysis: {rsa_info or 'N/A'}\n"
+                            f"Block Diagnostics: {blk_diag or 'N/A'}"
                         ),
                         "cve": "",
                         "cvss_score": "",
                         "severity": "INFORMATIONAL",
                         "confidence": "High",
                         "classification": "Informational observation",
-                        "technical_explanation": "Decoded challenge payload and checked encoding/cipher transforms.",
-                        "potential_impact": "Reveals decoded CTF artifact contents or hash algorithm classification.",
+                        "technical_explanation": "Ran multi-layer decoding, XOR/RSA cryptanalysis, and block/entropy diagnostics.",
+                        "potential_impact": "Reveals decoded CTF plaintext, weak cipher parameters, or block/entropy characteristics.",
                         "attack_surface": "CTF Crypto Challenge",
-                        "false_positive_notes": "Verify decoded string context against the challenge prompt.",
+                        "false_positive_notes": "High-entropy block ciphertexts without key/IV/source code cannot be inverted without challenge parameters.",
                         "remediation": "Informational CTF puzzle analysis.",
-                        "verification_steps": "Confirm decoded flag format matches challenge submission requirements.",
+                        "verification_steps": "Inspect challenge source/script for key, IV, or padding oracle if ciphertext is high-entropy.",
                         "source_reference": "Built-in CTF Crypto Analyzer (internal_ctf_crypto)",
                         "retrieved_at": now,
                     }
