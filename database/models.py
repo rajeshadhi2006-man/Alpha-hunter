@@ -103,13 +103,29 @@ class DatabaseManager:
 
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
-        if self.db_path.parent:
+        self._is_memory = str(db_path) == ":memory:"
+        self._mem_conn: sqlite3.Connection | None = None
+        if self._is_memory:
+            self._mem_conn = sqlite3.connect(":memory:", timeout=15.0, check_same_thread=False)
+            self._mem_conn.row_factory = sqlite3.Row
+            self._mem_conn.execute("PRAGMA foreign_keys = ON;")
+        elif self.db_path.parent and str(self.db_path.parent) != ".":
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
         """Yield a configured SQLite connection with row access by column name."""
+        if self._is_memory and self._mem_conn is not None:
+            conn = self._mem_conn
+            try:
+                yield conn
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            return
+
         conn = sqlite3.connect(str(self.db_path), timeout=15.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON;")

@@ -49,9 +49,23 @@ console = Console()
 
 
 @app.callback(invoke_without_command=True)
-def default_command(ctx: typer.Context) -> None:
+def default_command(
+    ctx: typer.Context,
+    no_log: bool = typer.Option(
+        False,
+        "--no-log",
+        help="Disable saving file logs and SQLite session history to disk.",
+    ),
+) -> None:
     """Launch interactive ALPHA HUNTER terminal mode when no subcommand is given."""
     cfg = load_config()
+    if no_log:
+        import os
+
+        os.environ["ALPHA_HUNTER_SAVE_LOGS"] = "false"
+        os.environ["ALPHA_HUNTER_SAVE_HISTORY"] = "false"
+        cfg.save_logs = False
+        cfg.save_history = False
     setup_logging(cfg)
     if not require_terminal_login(cfg, console):
         raise typer.Exit(code=1)

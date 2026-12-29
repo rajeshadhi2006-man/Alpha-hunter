@@ -82,7 +82,8 @@ def build_runtime(config: AppConfig, console: Console) -> tuple[
     DatabaseManager, MemoryManager, ProviderManager, ToolRegistry, TerminalPrompter
 ]:
     """Initialize core runtime components."""
-    db = DatabaseManager(config.db_path)
+    db_target = config.db_path if config.save_history else Path(":memory:")
+    db = DatabaseManager(db_target)
     secrets = [config.gemini_api_key, config.groq_api_key, config.openai_api_key, config.anthropic_api_key]
     memory = MemoryManager(db, secrets=secrets)
     provider_manager = ProviderManager(config)

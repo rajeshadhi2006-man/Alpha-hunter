@@ -636,3 +636,26 @@ def test_tshark_interface_discovery_without_pcap_file(tmp_path) -> None:
     assert plan.steps[0].tool_name == "tshark"
     assert plan.steps[0].arguments == ["-D"]
 
+
+def test_no_disk_log_and_in_memory_history_mode(tmp_path) -> None:
+    from core.config import setup_logging
+    from ui.terminal import build_runtime
+
+    cfg = AppConfig(
+        save_logs=False,
+        save_history=False,
+        db_path=tmp_path / "should_not_exist.db",
+        reports_dir=tmp_path / "reports",
+        logs_dir=tmp_path / "logs",
+    )
+    setup_logging(cfg)
+    assert not (tmp_path / "logs" / "alpha_hunter.log").exists()
+
+    db, memory, _, _, _ = build_runtime(cfg, Console(file=StringIO(), force_terminal=False))
+    sid = memory.create_session("Ephemeral Session", target="127.0.0.1")
+    memory.add_prompt(sid, "find connected network")
+    ctx = memory.get_session_context(sid)
+    assert ctx["session"]["title"] == "Ephemeral Session"
+    assert len(ctx["prompts"]) == 1
+    assert not (tmp_path / "should_not_exist.db").exists()
+

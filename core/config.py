@@ -63,6 +63,8 @@ class AppConfig(BaseModel):
     openai_base_url: str = ""
     anthropic_api_key: str = ""
     log_level: str = "INFO"
+    save_logs: bool = False
+    save_history: bool = True
     db_path: Path = Path("alpha_hunter.db")
     reports_dir: Path = Path("reports")
     logs_dir: Path = Path("logs")
@@ -123,9 +125,11 @@ class AppConfig(BaseModel):
             "Anthropic API Key": mask_secret(self.anthropic_api_key),
             "Language": self.language,
             "Log Level": self.log_level,
-            "Database Path": str(self.db_path),
+            "File Logging": "Enabled" if self.save_logs else "Disabled (no terminal log file)",
+            "Session History": "SQLite" if self.save_history else "In-Memory Only (no DB saved)",
+            "Database Path": ":memory:" if not self.save_history else str(self.db_path),
             "Reports Directory": str(self.reports_dir),
-            "Logs Directory": str(self.logs_dir),
+            "Logs Directory": str(self.logs_dir) if self.save_logs else "Disabled",
             "Default Timeout (s)": str(self.default_timeout),
             "Max Output (bytes)": str(self.max_output_bytes),
             "Terminal Password Lock": "Enabled" if self.password_hash else "Disabled",
@@ -135,8 +139,9 @@ class AppConfig(BaseModel):
     def ensure_directories(self) -> None:
         """Create required runtime directories if they do not exist."""
         self.reports_dir.mkdir(parents=True, exist_ok=True)
-        self.logs_dir.mkdir(parents=True, exist_ok=True)
-        if self.db_path.parent and str(self.db_path.parent) != ".":
+        if self.save_logs:
+            self.logs_dir.mkdir(parents=True, exist_ok=True)
+        if self.save_history and self.db_path.parent and str(self.db_path.parent) not in {".", ""}:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
 
@@ -209,6 +214,12 @@ def load_config(env_path: Path | None = None, base_dir: Path | None = None) -> A
         p = Path(env_val.strip() or default_rel)
         return p if p.is_absolute() else (root / p)
 
+    def _env_bool(name: str, default: bool) -> bool:
+        raw = os.getenv(name, "").strip().lower()
+        if not raw:
+            return default
+        return raw in {"1", "true", "yes", "on"}
+
     cfg = AppConfig(
         ai_provider=provider,  # type: ignore[arg-type]
         ai_model=model,
@@ -218,6 +229,8 @@ def load_config(env_path: Path | None = None, base_dir: Path | None = None) -> A
         openai_base_url=os.getenv("OPENAI_BASE_URL", "").strip(),
         anthropic_api_key=os.getenv("ANTHROPIC_API_KEY", "").strip(),
         log_level=os.getenv("LOG_LEVEL", "INFO"),
+        save_logs=_env_bool("ALPHA_HUNTER_SAVE_LOGS", False),
+        save_history=_env_bool("ALPHA_HUNTER_SAVE_HISTORY", True),
         db_path=_resolve_path(os.getenv("ALPHA_HUNTER_DB", ""), "alpha_hunter.db"),
         reports_dir=_resolve_path(os.getenv("ALPHA_HUNTER_REPORTS_DIR", ""), "reports"),
         logs_dir=_resolve_path(os.getenv("ALPHA_HUNTER_LOGS_DIR", ""), "logs"),
@@ -233,11 +246,16 @@ def load_config(env_path: Path | None = None, base_dir: Path | None = None) -> A
 
 
 def setup_logging(config: AppConfig) -> logging.Logger:
-    """Configure file-based logging with credential redaction."""
+    """Configure logging (disabled on disk unless save_logs=True) with credential redaction."""
     config.ensure_directories()
     logger = logging.getLogger("alpha_hunter")
     logger.setLevel(getattr(logging, config.log_level, logging.INFO))
     logger.handlers.clear()
+
+    if not config.save_logs:
+        logger.addHandler(logging.NullHandler())
+        logger.propagate = False
+        return logger
 
     log_file = config.logs_dir / "alpha_hunter.log"
     handler = logging.FileHandler(log_file, encoding="utf-8")
