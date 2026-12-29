@@ -498,3 +498,34 @@ def test_critical_thinking_evaluation_and_bypass_refusal(tmp_path) -> None:
     assert any("open port" in h.lower() for h in evaluation.hypotheses_checked)
     assert any(s.tool_name == "internal_http" for s in followups)
 
+
+def test_terminal_password_hashing_and_login_gate(tmp_path) -> None:
+    import pytest
+    from core.auth import hash_password, require_terminal_login, verify_password
+
+    with pytest.raises(ValueError):
+        hash_password("abc")
+
+    h1 = hash_password("hunter-secret-2026")
+    h2 = hash_password("hunter-secret-2026")
+    assert h1 != h2  # unique random salts
+    assert "hunter-secret-2026" not in h1
+    assert verify_password("hunter-secret-2026", h1) is True
+    assert verify_password("wrong-password", h1) is False
+
+    cfg = AppConfig(
+        password_hash=h1,
+        db_path=tmp_path / "auth.db",
+        reports_dir=tmp_path / "reports",
+        logs_dir=tmp_path / "logs",
+    )
+    console = Console(file=StringIO(), force_terminal=False)
+
+    # 3 wrong attempts lock out
+    wrong_attempts = iter(["bad1", "bad2", "bad3"])
+    assert require_terminal_login(cfg, console, secret_input_fn=lambda _: next(wrong_attempts)) is False
+
+    # Correct password on second try succeeds
+    retry_attempts = iter(["bad1", "hunter-secret-2026"])
+    assert require_terminal_login(cfg, console, secret_input_fn=lambda _: next(retry_attempts)) is True
+

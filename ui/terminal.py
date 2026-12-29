@@ -8,6 +8,7 @@ from rich.console import Console
 from rich.table import Table
 
 from core.agent import AlphaHunterAgent
+from core.auth import configure_password_interactive
 from core.config import DEFAULT_MODELS, AppConfig, detect_kali_linux, mask_secret, save_env_settings
 from core.memory import MemoryManager
 from core.provider_manager import ProviderManager
@@ -35,6 +36,7 @@ Built-in session shortcuts:
   /language <en|ta>    Switch explanation language (english / tanglish)
   /provider <name>     Switch AI provider (gemini / groq / openai / anthropic)
   /apikey              Configure or update your AI API key in .env
+  /password            Set or update the terminal startup password
   /clear               Start a fresh investigation session
   /help                Show this help
   exit | quit          Exit ALPHA HUNTER
@@ -218,6 +220,9 @@ def run_interactive_session(config: AppConfig, console: Console) -> None:
                         print_info(console, "AI Connected", f"{config.ai_provider} / {config.ai_model}: {detail}")
                     else:
                         print_error(console, "AI Connectivity Warning", detail)
+                continue
+            if raw.lower() == "/password":
+                configure_password_interactive(config, console, prompter)
                 continue
             if raw.lower() == "/report":
                 agent.generate_reports()

@@ -70,6 +70,7 @@ class AppConfig(BaseModel):
     max_output_bytes: int = Field(default=65536, ge=4096, le=1048576)
     default_timeout: int = Field(default=120, ge=5, le=1800)
     authorized_targets: list[str] = Field(default_factory=list)
+    password_hash: str = ""
     base_dir: Path = Field(default_factory=Path.cwd)
 
     @field_validator("log_level")
@@ -127,6 +128,7 @@ class AppConfig(BaseModel):
             "Logs Directory": str(self.logs_dir),
             "Default Timeout (s)": str(self.default_timeout),
             "Max Output (bytes)": str(self.max_output_bytes),
+            "Terminal Password Lock": "Enabled" if self.password_hash else "Disabled",
             "Pre-authorized Targets": ", ".join(self.authorized_targets) if self.authorized_targets else "Prompt on demand",
         }
 
@@ -223,6 +225,7 @@ def load_config(env_path: Path | None = None, base_dir: Path | None = None) -> A
         max_output_bytes=int(os.getenv("ALPHA_HUNTER_MAX_OUTPUT_BYTES", "65536")),
         default_timeout=int(os.getenv("ALPHA_HUNTER_DEFAULT_TIMEOUT", "120")),
         authorized_targets=targets,
+        password_hash=os.getenv("ALPHA_HUNTER_PASSWORD_HASH", "").strip(),
         base_dir=root,
     )
     cfg.ensure_directories()

@@ -125,3 +125,35 @@ def test_ai_reply_renders_bright_blue_ansi() -> None:
     assert "Sample blue AI response" in out
     assert "\x1b[94m" in out
 
+
+def test_cli_set_password_and_login_enforcement(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("ALPHA_HUNTER_PASSWORD_HASH", raising=False)
+    monkeypatch.setenv("ALPHA_HUNTER_DB", str(tmp_path / "pw.db"))
+    monkeypatch.setenv("ALPHA_HUNTER_REPORTS_DIR", str(tmp_path / "reports"))
+    monkeypatch.setenv("ALPHA_HUNTER_LOGS_DIR", str(tmp_path / "logs"))
+
+    runner = CliRunner()
+    res_set = runner.invoke(main.app, ["set-password"], input="my-lab-pass\nmy-lab-pass\n")
+    assert res_set.exit_code == 0
+    assert "Password Lock Enabled" in res_set.stdout
+
+    env_text = (tmp_path / ".env").read_text(encoding="utf-8")
+    assert "pbkdf2_sha256$" in env_text
+    assert "my-lab-pass" not in env_text
+
+    # Wrong passwords are denied
+    res_bad = runner.invoke(main.app, ["config"], input="wrong1\nwrong2\nwrong3\n")
+    assert res_bad.exit_code == 1
+    assert "Access Denied" in res_bad.stdout
+
+    # Correct password unlocks config
+    res_ok = runner.invoke(main.app, ["config"], input="my-lab-pass\n")
+    assert res_ok.exit_code == 0
+    assert "Terminal Password Lock" in res_ok.stdout
+
+    # Disable lock requires current password first via callback, then clears hash
+    res_dis = runner.invoke(main.app, ["set-password", "--disable"], input="my-lab-pass\n")
+    assert res_dis.exit_code == 0
+    assert "Password Lock Disabled" in res_dis.stdout
+

@@ -8,6 +8,7 @@ import typer
 from rich.console import Console
 from typer.core import TyperGroup
 
+from core.auth import configure_password_interactive, require_terminal_login
 from core.config import load_config, setup_logging
 from reporting import next_report_base_path
 from reporting.html_report import generate_html_report
@@ -50,10 +51,12 @@ console = Console()
 @app.callback(invoke_without_command=True)
 def default_command(ctx: typer.Context) -> None:
     """Launch interactive ALPHA HUNTER terminal mode when no subcommand is given."""
-    if ctx.invoked_subcommand is not None:
-        return
     cfg = load_config()
     setup_logging(cfg)
+    if not require_terminal_login(cfg, console):
+        raise typer.Exit(code=1)
+    if ctx.invoked_subcommand is not None:
+        return
     run_interactive_session(cfg, console)
 
 
@@ -146,6 +149,18 @@ def setup() -> None:
             print_info(console, "AI Ready", f"Connected ({cfg.ai_provider} / {cfg.ai_model})")
         else:
             print_error(console, "Connectivity Warning", detail)
+
+
+@app.command(name="set-password")
+def set_password(
+    disable: bool = typer.Option(False, "--disable", help="Disable the terminal startup password lock."),
+) -> None:
+    """Set, update, or disable the terminal startup password."""
+    cfg = load_config()
+    setup_logging(cfg)
+    _, _, _, _, prompter = build_runtime(cfg, console)
+    if not configure_password_interactive(cfg, console, prompter, disable=disable):
+        raise typer.Exit(code=1)
 
 
 def cli_entry() -> None:
