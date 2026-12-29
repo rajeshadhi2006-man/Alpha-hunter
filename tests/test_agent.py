@@ -564,3 +564,75 @@ def test_local_connected_network_intent_and_execution(tmp_path) -> None:
     assert len(res["findings"]) == 1
     assert "Local Network Configuration Observed" in res["findings"][0]["title"]
 
+
+def test_action_oriented_execution_skips_redundant_llm_clarification(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("tools.nmap.NmapAdapter.is_installed", lambda self: True)
+    cfg = AppConfig(
+        gemini_api_key="AIzaFakeKey123456",
+        db_path=tmp_path / "act.db",
+        reports_dir=tmp_path / "reports",
+        logs_dir=tmp_path / "logs",
+    )
+    pm = ProviderManager(cfg)
+    mock_provider = MagicMock(spec=AIProvider)
+    # Simulate an overly cautious LLM setting needs_clarification=True even when target is present
+    mock_provider.generate_structured.side_effect = [
+        TaskIntent(
+            objective="Scan 192.168.1.10",
+            task_category="network",
+            targets=["192.168.1.10"],
+            needs_clarification=True,
+            clarifying_questions=["Do you have permission?"],
+            summary="Scan target",
+        ),
+        InvestigationPlan(
+            objective="Scan 192.168.1.10",
+            stage="STAGE 2",
+            strategy_summary="Run nmap",
+            steps=[
+                PlannedStep(
+                    stage="STAGE 2",
+                    tool_name="nmap",
+                    arguments=["-sV", "192.168.1.10"],
+                    target="192.168.1.10",
+                    purpose="Scan ports",
+                    why_suitable="Standard port scan",
+                    expected_outcome="Open ports",
+                )
+            ],
+        ),
+    ]
+    pm._provider = mock_provider
+
+    db = DatabaseManager(cfg.db_path)
+    session = InvestigationSession.start_new(memory=MemoryManager(db), title="Action Test")
+    console = Console(file=StringIO(), force_terminal=False)
+    agent = AlphaHunterAgent(
+        config=cfg,
+        console=console,
+        prompter=TerminalPrompter(console),
+        session=session,
+        provider_manager=pm,
+        registry=ToolRegistry(),
+        approval_input_fn=lambda: "2",  # Reject at approval gate after reaching preview
+        scope_confirm_fn=lambda t: True,
+    )
+    res = agent.handle_prompt("Scan 192.168.1.10")
+    assert res["status"] == "completed"
+    assert "Planned Operation Preview" in console.file.getvalue()
+
+
+def test_tshark_interface_discovery_without_pcap_file(tmp_path) -> None:
+    cfg = AppConfig(
+        db_path=tmp_path / "ts.db",
+        reports_dir=tmp_path / "reports",
+        logs_dir=tmp_path / "logs",
+    )
+    ai = AIEngine(ProviderManager(cfg))
+    intent = ai.understand_prompt("Use tshark to list interfaces")
+    assert intent.task_category == "forensics"
+    assert intent.needs_clarification is False
+    plan = ai.build_plan(intent, ["tshark", "nmap"])
+    assert plan.steps[0].tool_name == "tshark"
+    assert plan.steps[0].arguments == ["-D"]
+

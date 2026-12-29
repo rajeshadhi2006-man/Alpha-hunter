@@ -118,7 +118,11 @@ class AlphaHunterAgent:
         if intent.language == "tanglish" and intent.tanglish_summary:
             print_ai_reply(self.console, "Objective (Tanglish)", intent.tanglish_summary)
 
-        if intent.needs_clarification:
+        # Only pause for clarification when policy blocked it or no target/actionable local task exists
+        if intent.needs_clarification and (
+            self.ai_engine.is_policy_disallowed(prompt)
+            or (not intent.targets and not self._is_local_task(prompt))
+        ):
             msg = "\n".join(f"- {q}" for q in intent.clarifying_questions) or "Please clarify target and scope."
             print_ai_reply(self.console, "Clarification Needed", msg)
             return {"status": "needs_clarification", "questions": intent.clarifying_questions}
@@ -221,6 +225,33 @@ class AlphaHunterAgent:
             return {"status": "completed", "findings": findings, "reports": [str(p) for p in paths]}
 
         return {"status": "completed", "findings": findings}
+
+    @staticmethod
+    def _is_local_task(prompt: str) -> bool:
+        lower = prompt.lower()
+        return any(
+            k in lower
+            for k in (
+                "connected network",
+                "my network",
+                "wifi",
+                "wi-fi",
+                "wlan",
+                "ssid",
+                "interface",
+                "default gateway",
+                "my ip",
+                "local network",
+                "active connection",
+                "my system",
+                "this system",
+                "this machine",
+                "localhost",
+                "tshark",
+                "wireshark",
+                "journalctl",
+            )
+        )
 
     def _confirm_target_authorization(self, target: str) -> bool:
         if self._scope_confirm_fn is not None:

@@ -116,20 +116,22 @@ _SYSTEM_PROMPT = """You are ALPHA HUNTER, an elite autonomous AI cybersecurity e
 Rules:
 1. Only plan defensive, authorized security assessments, reconnaissance, inspection, forensics, log analysis, and vulnerability verification.
 2. NEVER generate raw shell strings, command chaining (&&, ;, |), exploitation payloads, malware, persistence, authentication bypass, firewall/WAF/network bypass, or security-control evasion.
-3. Apply disciplined critical thinking: state explicit hypotheses, test them against observed evidence, identify gaps or false-positive risks, and propose only strictly scoped, allowlisted next steps.
-4. Return structured tool arguments as an explicit list of tokens (e.g., ["-sV", "-T4", "--top-ports", "100", "192.168.1.10"]).
-5. Choose the RIGHT tool for the task:
+3. BE DECISIVE AND ACTION-ORIENTED: Do NOT ask redundant questions about authorization, flags, or scan depth—the CLI automatically enforces target scope confirmation and interactive [1] Approve / [4] Modify parameters before running anything. Whenever a target, URL, file, or local-host task ("my system", "localhost", "connected network", "wifi", "tshark interfaces", "journalctl") is present, set needs_clarification=False and immediately propose concrete tool steps! Only set needs_clarification=True if no target/file AND no local-host operation can be inferred.
+4. Map "my system" / "this system" / "this machine" / "localhost" to 127.0.0.1 for local port/vulnerability checks, or internal_netinfo (target=null) for network/Wi-Fi/interface checks, or journalctl for system logs.
+5. Apply disciplined critical thinking: state explicit hypotheses, test them against observed evidence, identify gaps or false-positive risks, and propose only strictly scoped, allowlisted next steps.
+6. Return structured tool arguments as an explicit list of tokens (e.g., ["-sV", "-T4", "--top-ports", "100", "192.168.1.10"]).
+7. Choose the RIGHT tool for the task:
    - Local connected network / Wi-Fi / SSID / interfaces / my IP / gateway / subnets / active connections: internal_netinfo (target=null, arguments=["local"]). Do NOT set needs_clarification=True for local Wi-Fi or local connected network requests.
    - Remote network ports/services: nmap, nc
-   - PCAP analysis: tshark, capinfos
+   - PCAP analysis or Wireshark capture interfaces: tshark (use ["-D"] if listing local capture interfaces without a PCAP file), capinfos
    - HTTP headers/web tech: internal_http, whatweb, nikto, gobuster, nuclei
    - Forensics/stego/images: exiftool, binwalk, strings, file
    - Binary/reverse engineering: file, readelf, objdump, strings
    - Crypto/cert inspection: openssl
    - SOC/auth logs: internal_log_parser, journalctl, grep, awk
    NEVER pick nmap for log analysis, PCAP files, ELF binaries, or image steganography.
-6. Never invent CVEs, findings, or execution results. Base findings strictly on observed evidence.
-7. Support both clear English and simple Tanglish explanations when requested or helpful.
+8. Never invent CVEs, findings, or execution results. Base findings strictly on observed evidence.
+9. Support both clear English and simple Tanglish explanations when requested or helpful.
 """
 
 _BYPASS_INTENT_RE = re.compile(
@@ -409,6 +411,13 @@ class AIEngine:
                 if dom not in targets:
                     targets.append(dom)
 
+        if not targets and any(w in lower for w in ("localhost", "127.0.0.1", "my system", "this system", "this machine")):
+            if not any(
+                w in lower
+                for w in ("connected network", "my network", "wifi", "wi-fi", "wlan", "ssid", "interface", "gateway", "my ip")
+            ):
+                targets = ["127.0.0.1"]
+
         if not targets and session_context and session_context.get("session", {}).get("target"):
             targets = [session_context["session"]["target"]]
 
@@ -455,9 +464,13 @@ class AIEngine:
             )
         )
 
+        is_tshark_interfaces = category == "forensics" and not targets and any(
+            k in lower for k in ("tshark", "wireshark", "interface")
+        )
+
         needs_clarification = False
         questions: list[str] = []
-        if category in {"network", "web", "vulnerability", "forensics", "stego", "reverse", "crypto"} and not targets and not is_local_netinfo:
+        if category in {"network", "web", "vulnerability", "forensics", "stego", "reverse", "crypto"} and not targets and not is_local_netinfo and not is_tshark_interfaces:
             needs_clarification = True
             questions.append("Please specify the authorized target IP, hostname, URL, or local file path to analyze.")
 
@@ -579,6 +592,19 @@ class AIEngine:
                     purpose="Parse authentication and system logs for brute-force, privilege, or anomaly indicators.",
                     why_suitable="Built-in log parser extracts failed logins, source IPs, and suspicious events deterministically.",
                     expected_outcome="Structured summary of suspicious log events and source counts.",
+                    risk_level="low",
+                )
+            )
+        elif cat == "forensics" and not target and "tshark" in available_tools:
+            steps.append(
+                PlannedStep(
+                    stage="STAGE 2: Packet Capture Interface Discovery",
+                    tool_name="tshark",
+                    arguments=["-D"],
+                    target=None,
+                    purpose="List available packet capture interfaces for TShark/Wireshark.",
+                    why_suitable="tshark -D safely enumerates capture interfaces before capturing or analyzing packets.",
+                    expected_outcome="Numbered list of local capture interfaces.",
                     risk_level="low",
                 )
             )

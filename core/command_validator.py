@@ -32,7 +32,7 @@ FORBIDDEN_EXECUTABLES = {
 ALLOWED_TOOLS: dict[str, dict[str, object]] = {
     "nmap": {"pkg": "nmap", "requires_target": True, "banned_flags": {"--interactive", "-iL"}},
     "nc": {"pkg": "netcat-traditional", "requires_target": True, "banned_flags": {"-e", "-c"}},
-    "tshark": {"pkg": "tshark", "requires_target": True, "banned_flags": set()},
+    "tshark": {"pkg": "tshark", "requires_target": False, "banned_flags": set()},
     "capinfos": {"pkg": "wireshark-common", "requires_target": True, "banned_flags": set()},
     "whatweb": {"pkg": "whatweb", "requires_target": True, "banned_flags": set()},
     "nuclei": {"pkg": "nuclei", "requires_target": True, "banned_flags": {"-l"}},
@@ -170,15 +170,15 @@ class CommandValidator:
 
         # Scope enforcement
         requires_target = bool(spec.get("requires_target", True))
-        if requires_target:
-            if not target:
-                return ValidationResult(
-                    False,
-                    f"Tool '{tool}' requires an explicitly scoped target.",
-                    tool,
-                    None,
-                    [],
-                )
+        if requires_target and not target:
+            return ValidationResult(
+                False,
+                f"Tool '{tool}' requires an explicitly scoped target.",
+                tool,
+                None,
+                [],
+            )
+        if target:
             in_scope, scope_msg = self.scope_manager.is_in_scope(target)
             if not in_scope:
                 return ValidationResult(False, f"Scope violation: {scope_msg}", tool, None, [])
