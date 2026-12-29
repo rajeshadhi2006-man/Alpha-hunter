@@ -11,6 +11,7 @@ from tools.nuclei import NucleiAdapter
 from tools.system_tools import (
     InternalHTTPAdapter,
     InternalLogParserAdapter,
+    InternalNetInfoAdapter,
     build_standard_system_adapters,
 )
 from tools.tshark import CapinfosAdapter, TSharkAdapter
@@ -36,6 +37,7 @@ class ToolRegistry:
             ExifToolAdapter(),
             InternalHTTPAdapter(),
             InternalLogParserAdapter(),
+            InternalNetInfoAdapter(),
             *build_standard_system_adapters(),
         ]
         for adapter in adapters:

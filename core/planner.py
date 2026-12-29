@@ -7,7 +7,7 @@ from typing import Any
 from core.ai_engine import AIEngine, CriticalThinkingEvaluation, InvestigationPlan, PlannedStep, TaskIntent
 from modules.crypto import plan_cert_inspection
 from modules.forensics import plan_pcap_analysis
-from modules.network import plan_network_recon
+from modules.network import plan_local_network_info, plan_network_recon
 from modules.reverse import plan_elf_analysis
 from modules.soc import plan_soc_investigation
 from modules.stego import plan_stego_inspection
@@ -33,7 +33,9 @@ class InvestigationPlanner:
         plan = self.ai_engine.build_plan(intent, available, session_context)
 
         # Ensure domain-specific tool selection if AI returned no steps for an actionable category
-        if not plan.steps and intent.targets:
+        if not plan.steps and intent.task_category == "network" and not intent.targets:
+            plan.steps = plan_local_network_info()
+        elif not plan.steps and intent.targets:
             target = intent.targets[0]
             fallback_steps: list[PlannedStep] = []
             if intent.task_category == "network":

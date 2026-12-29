@@ -182,6 +182,38 @@ class FindingEngine:
                     }
                 )
 
+        elif tool == "internal_netinfo":
+            subnets = parsed.get("connected_subnets", [])
+            gateways = parsed.get("default_gateways", [])
+            ifaces = parsed.get("interfaces", [])
+            listening = parsed.get("listening_ports", [])
+            findings.append(
+                {
+                    "title": f"Local Network Configuration Observed ({len(ifaces)} interface(s))",
+                    "target_host": parsed.get("hostname", host or "local-system"),
+                    "affected_service": "network-interfaces",
+                    "port": f"{len(listening)} listening" if listening else "-",
+                    "evidence": (
+                        f"Subnets: {', '.join(subnets) or 'None detected'}\n"
+                        f"Gateways: {', '.join(gateways) or 'None detected'}\n"
+                        f"Active connections: {', '.join(parsed.get('active_connections', [])) or 'N/A'}"
+                    ),
+                    "cve": "",
+                    "cvss_score": "",
+                    "severity": "INFORMATIONAL",
+                    "confidence": "High",
+                    "classification": "Informational observation",
+                    "technical_explanation": "Enumerated local host network interfaces, connected IPv4 subnets, default gateways, and listening sockets.",
+                    "potential_impact": "Identifies reachable LAN subnets and locally bound listening services.",
+                    "attack_surface": ", ".join(subnets) or "Local host",
+                    "false_positive_notes": "Informational host configuration inventory.",
+                    "remediation": "Ensure only required services bind to non-loopback interfaces (0.0.0.0).",
+                    "verification_steps": "Verify active sockets using `ss -tuln` on Kali Linux.",
+                    "source_reference": "Local host network inspection (internal_netinfo)",
+                    "retrieved_at": now,
+                }
+            )
+
         elif tool == "nuclei":
             for match in parsed.get("matches", []):
                 if "name" not in match:

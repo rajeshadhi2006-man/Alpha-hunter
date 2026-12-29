@@ -529,3 +529,37 @@ def test_terminal_password_hashing_and_login_gate(tmp_path) -> None:
     retry_attempts = iter(["bad1", "hunter-secret-2026"])
     assert require_terminal_login(cfg, console, secret_input_fn=lambda _: next(retry_attempts)) is True
 
+
+def test_local_connected_network_intent_and_execution(tmp_path) -> None:
+    cfg = AppConfig(
+        db_path=tmp_path / "net.db",
+        reports_dir=tmp_path / "reports",
+        logs_dir=tmp_path / "logs",
+    )
+    pm = ProviderManager(cfg)
+    ai = AIEngine(pm)
+
+    intent = ai.understand_prompt("find the connected network in my system")
+    assert intent.task_category == "network"
+    assert intent.needs_clarification is False
+    plan = ai.build_plan(intent, ["nmap", "internal_netinfo"])
+    assert len(plan.steps) == 1
+    assert plan.steps[0].tool_name == "internal_netinfo"
+
+    db = DatabaseManager(cfg.db_path)
+    session = InvestigationSession.start_new(memory=MemoryManager(db), title="Net Info Test")
+    console = Console(file=StringIO(), force_terminal=False)
+    agent = AlphaHunterAgent(
+        config=cfg,
+        console=console,
+        prompter=TerminalPrompter(console),
+        session=session,
+        provider_manager=pm,
+        registry=ToolRegistry(),
+        approval_input_fn=lambda: "1",
+    )
+    res = agent.handle_prompt("find the connected network in my system")
+    assert res["status"] == "completed"
+    assert len(res["findings"]) == 1
+    assert "Local Network Configuration Observed" in res["findings"][0]["title"]
+

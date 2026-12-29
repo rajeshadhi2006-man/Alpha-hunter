@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
+import shutil
+import socket
+import subprocess
+import sys
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -175,6 +180,222 @@ class InternalHTTPAdapter(ToolAdapter):
         return {"tool": self.name, "raw": stdout, "raw_stderr": stderr}
 
 
+class InternalNetInfoAdapter(ToolAdapter):
+    """Built-in read-only local host network, interface, subnet, gateway, and socket inspector."""
+
+    name = "internal_netinfo"
+    category = "network"
+    description = "Inspect local connected network interfaces, subnets, default gateway, and listening ports"
+    kali_package = "builtin"
+    is_builtin = True
+
+    @staticmethod
+    def _run_readonly(argv: list[str], timeout_s: int = 8) -> tuple[int, str]:
+        exe = shutil.which(argv[0])
+        if not exe:
+            return -1, ""
+        try:
+            proc = subprocess.run(
+                [exe, *argv[1:]],
+                shell=False,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout_s,
+            )
+            return proc.returncode, proc.stdout or ""
+        except Exception:
+            return -1, ""
+
+    def _collect_linux(self) -> dict[str, Any]:
+        interfaces: list[dict[str, Any]] = []
+        subnets: list[str] = []
+        gateways: list[str] = []
+        active_connections: list[str] = []
+        listening_ports: list[str] = []
+
+        rc_addr, out_addr = self._run_readonly(["ip", "-j", "addr"])
+        if rc_addr == 0 and out_addr.strip():
+            try:
+                for iface in json.loads(out_addr):
+                    addrs = []
+                    for a in iface.get("addr_info", []):
+                        local_ip = a.get("local")
+                        prefix = a.get("prefixlen")
+                        if local_ip and prefix is not None:
+                            cidr = f"{local_ip}/{prefix}"
+                            addrs.append(cidr)
+                            if a.get("family") == "inet" and not local_ip.startswith("127."):
+                                try:
+                                    net = str(ipaddress.ip_network(cidr, strict=False))
+                                    if net not in subnets:
+                                        subnets.append(net)
+                                except ValueError:
+                                    pass
+                    if addrs or iface.get("operstate") == "UP":
+                        interfaces.append(
+                            {
+                                "name": iface.get("ifname", ""),
+                                "state": iface.get("operstate", ""),
+                                "addresses": addrs,
+                            }
+                        )
+            except json.JSONDecodeError:
+                pass
+
+        rc_rt, out_rt = self._run_readonly(["ip", "-j", "route"])
+        if rc_rt == 0 and out_rt.strip():
+            try:
+                for rt in json.loads(out_rt):
+                    if rt.get("dst") == "default" and rt.get("gateway"):
+                        gw = f"{rt['gateway']} via {rt.get('dev', '')}".strip()
+                        if gw not in gateways:
+                            gateways.append(gw)
+            except json.JSONDecodeError:
+                pass
+
+        rc_nm, out_nm = self._run_readonly(["nmcli", "-t", "-f", "NAME,TYPE,DEVICE", "connection", "show", "--active"])
+        if rc_nm == 0 and out_nm.strip():
+            active_connections = [line.strip() for line in out_nm.splitlines() if line.strip()]
+
+        rc_ss, out_ss = self._run_readonly(["ss", "-tuln"])
+        if rc_ss == 0 and out_ss.strip():
+            listening_ports = [line.strip() for line in out_ss.splitlines()[1:30] if line.strip()]
+
+        return {
+            "platform": sys.platform,
+            "hostname": socket.gethostname(),
+            "interfaces": interfaces,
+            "connected_subnets": subnets,
+            "default_gateways": gateways,
+            "active_connections": active_connections,
+            "listening_ports": listening_ports,
+        }
+
+    def _collect_windows(self) -> dict[str, Any]:
+        interfaces: list[dict[str, Any]] = []
+        subnets: list[str] = []
+        gateways: list[str] = []
+        listening_ports: list[str] = []
+
+        rc_ip, out_ip = self._run_readonly(["ipconfig"])
+        if rc_ip == 0 and out_ip.strip():
+            current_name = ""
+            current_ips: list[str] = []
+            current_mask = ""
+            for raw in out_ip.splitlines():
+                line = raw.rstrip()
+                if line and not line.startswith(" ") and ":" in line:
+                    if current_name and current_ips:
+                        interfaces.append({"name": current_name, "state": "UP", "addresses": current_ips})
+                    current_name = line.rstrip(":")
+                    current_ips = []
+                    current_mask = ""
+                    continue
+                if "IPv4 Address" in line and ":" in line:
+                    ip_val = line.split(":", 1)[1].strip().replace("(Preferred)", "").strip()
+                    current_ips.append(ip_val)
+                elif "Subnet Mask" in line and ":" in line:
+                    current_mask = line.split(":", 1)[1].strip()
+                    if current_ips and current_mask:
+                        try:
+                            net = str(ipaddress.ip_network(f"{current_ips[-1]}/{current_mask}", strict=False))
+                            if net not in subnets:
+                                subnets.append(net)
+                        except ValueError:
+                            pass
+                elif "Default Gateway" in line and ":" in line:
+                    gw = line.split(":", 1)[1].strip()
+                    if gw and gw not in gateways:
+                        gateways.append(gw)
+            if current_name and current_ips:
+                interfaces.append({"name": current_name, "state": "UP", "addresses": current_ips})
+
+        rc_ns, out_ns = self._run_readonly(["netstat", "-an"])
+        if rc_ns == 0 and out_ns.strip():
+            listening_ports = [
+                line.strip()
+                for line in out_ns.splitlines()
+                if "LISTENING" in line.upper()
+            ][:25]
+
+        return {
+            "platform": sys.platform,
+            "hostname": socket.gethostname(),
+            "interfaces": interfaces,
+            "connected_subnets": subnets,
+            "default_gateways": gateways,
+            "active_connections": [],
+            "listening_ports": listening_ports,
+        }
+
+    def execute(
+        self,
+        engine: CommandExecutionEngine,
+        arguments: list[str],
+        target: str | None = None,
+        approved: bool = False,
+        timeout: int | None = None,
+    ) -> ExecutionResult:
+        if not approved:
+            return ExecutionResult(
+                tool_name=self.name,
+                command=[self.name, *arguments],
+                target=target,
+                executed=False,
+                exit_code=None,
+                stdout="",
+                stderr="",
+                timed_out=False,
+                cancelled=False,
+                truncated=False,
+                duration_ms=0,
+                error_message="Execution blocked: explicit user approval is required.",
+            )
+
+        validation = engine.validator.validate(self.name, arguments, target=target, require_installed=False)
+        if not validation.valid:
+            return ExecutionResult(
+                tool_name=self.name,
+                command=[self.name, *arguments],
+                target=target,
+                executed=False,
+                exit_code=None,
+                stdout="",
+                stderr="",
+                timed_out=False,
+                cancelled=False,
+                truncated=False,
+                duration_ms=0,
+                error_message=validation.reason,
+            )
+
+        payload = self._collect_windows() if sys.platform == "win32" else self._collect_linux()
+        return ExecutionResult(
+            tool_name=self.name,
+            command=[self.name, *(arguments or ["local"])],
+            target=target or "local-system",
+            executed=True,
+            exit_code=0,
+            stdout=json.dumps(payload, indent=2),
+            stderr="",
+            timed_out=False,
+            cancelled=False,
+            truncated=False,
+            duration_ms=10,
+        )
+
+    def parse_output(self, stdout: str, stderr: str = "") -> dict[str, Any]:
+        try:
+            data = json.loads(stdout or "{}")
+            if isinstance(data, dict):
+                return {"tool": self.name, **data}
+        except json.JSONDecodeError:
+            pass
+        return {"tool": self.name, "raw": stdout, "raw_stderr": stderr}
+
+
 class InternalLogParserAdapter(ToolAdapter):
     """Built-in SOC authentication and system log analyzer."""
 
@@ -284,6 +505,222 @@ class InternalLogParserAdapter(ToolAdapter):
             cancelled=False,
             truncated=False,
             duration_ms=5,
+        )
+
+    def parse_output(self, stdout: str, stderr: str = "") -> dict[str, Any]:
+        try:
+            data = json.loads(stdout or "{}")
+            if isinstance(data, dict):
+                return {"tool": self.name, **data}
+        except json.JSONDecodeError:
+            pass
+        return {"tool": self.name, "raw": stdout, "raw_stderr": stderr}
+
+
+class InternalNetInfoAdapter(ToolAdapter):
+    """Built-in read-only local host network, interface, subnet, gateway, and socket inspector."""
+
+    name = "internal_netinfo"
+    category = "network"
+    description = "Inspect local connected network interfaces, subnets, default gateway, and listening ports"
+    kali_package = "builtin"
+    is_builtin = True
+
+    @staticmethod
+    def _run_readonly(argv: list[str], timeout_s: int = 8) -> tuple[int, str]:
+        exe = shutil.which(argv[0])
+        if not exe:
+            return -1, ""
+        try:
+            proc = subprocess.run(
+                [exe, *argv[1:]],
+                shell=False,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout_s,
+            )
+            return proc.returncode, proc.stdout or ""
+        except Exception:
+            return -1, ""
+
+    def _collect_linux(self) -> dict[str, Any]:
+        interfaces: list[dict[str, Any]] = []
+        subnets: list[str] = []
+        gateways: list[str] = []
+        active_connections: list[str] = []
+        listening_ports: list[str] = []
+
+        rc_addr, out_addr = self._run_readonly(["ip", "-j", "addr"])
+        if rc_addr == 0 and out_addr.strip():
+            try:
+                for iface in json.loads(out_addr):
+                    addrs = []
+                    for a in iface.get("addr_info", []):
+                        local_ip = a.get("local")
+                        prefix = a.get("prefixlen")
+                        if local_ip and prefix is not None:
+                            cidr = f"{local_ip}/{prefix}"
+                            addrs.append(cidr)
+                            if a.get("family") == "inet" and not local_ip.startswith("127."):
+                                try:
+                                    net = str(ipaddress.ip_network(cidr, strict=False))
+                                    if net not in subnets:
+                                        subnets.append(net)
+                                except ValueError:
+                                    pass
+                    if addrs or iface.get("operstate") == "UP":
+                        interfaces.append(
+                            {
+                                "name": iface.get("ifname", ""),
+                                "state": iface.get("operstate", ""),
+                                "addresses": addrs,
+                            }
+                        )
+            except json.JSONDecodeError:
+                pass
+
+        rc_rt, out_rt = self._run_readonly(["ip", "-j", "route"])
+        if rc_rt == 0 and out_rt.strip():
+            try:
+                for rt in json.loads(out_rt):
+                    if rt.get("dst") == "default" and rt.get("gateway"):
+                        gw = f"{rt['gateway']} via {rt.get('dev', '')}".strip()
+                        if gw not in gateways:
+                            gateways.append(gw)
+            except json.JSONDecodeError:
+                pass
+
+        rc_nm, out_nm = self._run_readonly(["nmcli", "-t", "-f", "NAME,TYPE,DEVICE", "connection", "show", "--active"])
+        if rc_nm == 0 and out_nm.strip():
+            active_connections = [line.strip() for line in out_nm.splitlines() if line.strip()]
+
+        rc_ss, out_ss = self._run_readonly(["ss", "-tuln"])
+        if rc_ss == 0 and out_ss.strip():
+            listening_ports = [line.strip() for line in out_ss.splitlines()[1:30] if line.strip()]
+
+        return {
+            "platform": sys.platform,
+            "hostname": socket.gethostname(),
+            "interfaces": interfaces,
+            "connected_subnets": subnets,
+            "default_gateways": gateways,
+            "active_connections": active_connections,
+            "listening_ports": listening_ports,
+        }
+
+    def _collect_windows(self) -> dict[str, Any]:
+        interfaces: list[dict[str, Any]] = []
+        subnets: list[str] = []
+        gateways: list[str] = []
+        listening_ports: list[str] = []
+
+        rc_ip, out_ip = self._run_readonly(["ipconfig"])
+        if rc_ip == 0 and out_ip.strip():
+            current_name = ""
+            current_ips: list[str] = []
+            current_mask = ""
+            for raw in out_ip.splitlines():
+                line = raw.rstrip()
+                if line and not line.startswith(" ") and ":" in line:
+                    if current_name and current_ips:
+                        interfaces.append({"name": current_name, "state": "UP", "addresses": current_ips})
+                    current_name = line.rstrip(":")
+                    current_ips = []
+                    current_mask = ""
+                    continue
+                if "IPv4 Address" in line and ":" in line:
+                    ip_val = line.split(":", 1)[1].strip().replace("(Preferred)", "").strip()
+                    current_ips.append(ip_val)
+                elif "Subnet Mask" in line and ":" in line:
+                    current_mask = line.split(":", 1)[1].strip()
+                    if current_ips and current_mask:
+                        try:
+                            net = str(ipaddress.ip_network(f"{current_ips[-1]}/{current_mask}", strict=False))
+                            if net not in subnets:
+                                subnets.append(net)
+                        except ValueError:
+                            pass
+                elif "Default Gateway" in line and ":" in line:
+                    gw = line.split(":", 1)[1].strip()
+                    if gw and gw not in gateways:
+                        gateways.append(gw)
+            if current_name and current_ips:
+                interfaces.append({"name": current_name, "state": "UP", "addresses": current_ips})
+
+        rc_ns, out_ns = self._run_readonly(["netstat", "-an"])
+        if rc_ns == 0 and out_ns.strip():
+            listening_ports = [
+                line.strip()
+                for line in out_ns.splitlines()
+                if "LISTENING" in line.upper()
+            ][:25]
+
+        return {
+            "platform": sys.platform,
+            "hostname": socket.gethostname(),
+            "interfaces": interfaces,
+            "connected_subnets": subnets,
+            "default_gateways": gateways,
+            "active_connections": [],
+            "listening_ports": listening_ports,
+        }
+
+    def execute(
+        self,
+        engine: CommandExecutionEngine,
+        arguments: list[str],
+        target: str | None = None,
+        approved: bool = False,
+        timeout: int | None = None,
+    ) -> ExecutionResult:
+        if not approved:
+            return ExecutionResult(
+                tool_name=self.name,
+                command=[self.name, *arguments],
+                target=target,
+                executed=False,
+                exit_code=None,
+                stdout="",
+                stderr="",
+                timed_out=False,
+                cancelled=False,
+                truncated=False,
+                duration_ms=0,
+                error_message="Execution blocked: explicit user approval is required.",
+            )
+
+        validation = engine.validator.validate(self.name, arguments, target=target, require_installed=False)
+        if not validation.valid:
+            return ExecutionResult(
+                tool_name=self.name,
+                command=[self.name, *arguments],
+                target=target,
+                executed=False,
+                exit_code=None,
+                stdout="",
+                stderr="",
+                timed_out=False,
+                cancelled=False,
+                truncated=False,
+                duration_ms=0,
+                error_message=validation.reason,
+            )
+
+        payload = self._collect_windows() if sys.platform == "win32" else self._collect_linux()
+        return ExecutionResult(
+            tool_name=self.name,
+            command=[self.name, *(arguments or ["local"])],
+            target=target or "local-system",
+            executed=True,
+            exit_code=0,
+            stdout=json.dumps(payload, indent=2),
+            stderr="",
+            timed_out=False,
+            cancelled=False,
+            truncated=False,
+            duration_ms=10,
         )
 
     def parse_output(self, stdout: str, stderr: str = "") -> dict[str, Any]:

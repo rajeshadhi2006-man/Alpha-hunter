@@ -58,6 +58,7 @@ ALLOWED_TOOLS: dict[str, dict[str, object]] = {
     "curl": {"pkg": "curl", "requires_target": True, "banned_flags": {"-K", "--config"}},
     "internal_http": {"pkg": "builtin", "requires_target": True, "banned_flags": set()},
     "internal_log_parser": {"pkg": "builtin", "requires_target": True, "banned_flags": set()},
+    "internal_netinfo": {"pkg": "builtin", "requires_target": False, "banned_flags": set()},
 }
 
 _AWK_DANGEROUS_RE = re.compile(r"\b(system|getline)\s*\(", re.IGNORECASE)

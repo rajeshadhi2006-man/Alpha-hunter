@@ -119,7 +119,8 @@ Rules:
 3. Apply disciplined critical thinking: state explicit hypotheses, test them against observed evidence, identify gaps or false-positive risks, and propose only strictly scoped, allowlisted next steps.
 4. Return structured tool arguments as an explicit list of tokens (e.g., ["-sV", "-T4", "--top-ports", "100", "192.168.1.10"]).
 5. Choose the RIGHT tool for the task:
-   - Network ports/services: nmap, nc
+   - Local connected network / interfaces / my IP / gateway / subnets / active connections: internal_netinfo (target=null, arguments=["local"])
+   - Remote network ports/services: nmap, nc
    - PCAP analysis: tshark, capinfos
    - HTTP headers/web tech: internal_http, whatweb, nikto, gobuster, nuclei
    - Forensics/stego/images: exiftool, binwalk, strings, file
@@ -340,6 +341,13 @@ class AIEngine:
         elif tool_name == "internal_log_parser":
             failed = int(parsed_evidence.get("failed_auth_count", 0))
             hypotheses.append(f"Parsed {parsed_evidence.get('total_lines', 0)} log lines; {failed} failed auth event(s) found.")
+        elif tool_name == "internal_netinfo":
+            ifaces = parsed_evidence.get("interfaces", [])
+            subnets = parsed_evidence.get("connected_subnets", [])
+            gws = parsed_evidence.get("default_gateways", [])
+            hypotheses.append(
+                f"Detected {len(ifaces)} active interface(s), subnets {subnets or ['none']}, gateway {gws or ['none']}."
+            )
         else:
             hypotheses.append(f"Captured and parsed output from {tool_name}.")
 
@@ -423,14 +431,18 @@ class AIEngine:
             category = "web"
         elif any(k in lower for k in ("vuln", "vulnerabilities", "cve", "nuclei", "security assessment")):
             category = "vulnerability"
-        elif any(k in lower for k in ("port", "service", "nmap", "scan", "recon")):
+        elif any(k in lower for k in ("port", "service", "nmap", "scan", "recon", "connected network", "my network", "network interface", "default gateway", "my ip", "subnet", "wifi")):
             category = "network"
         else:
             category = "general"
 
+        is_local_netinfo = category == "network" and not targets and any(
+            k in lower for k in ("connected network", "my network", "network interface", "interfaces", "default gateway", "my ip", "local network", "my system", "connected wifi", "active connection")
+        )
+
         needs_clarification = False
         questions: list[str] = []
-        if category in {"network", "web", "vulnerability", "forensics", "stego", "reverse", "crypto"} and not targets:
+        if category in {"network", "web", "vulnerability", "forensics", "stego", "reverse", "crypto"} and not targets and not is_local_netinfo:
             needs_clarification = True
             questions.append("Please specify the authorized target IP, hostname, URL, or local file path to analyze.")
 
@@ -441,7 +453,11 @@ class AIEngine:
             language=language,
             needs_clarification=needs_clarification,
             clarifying_questions=questions,
-            summary=f"Classified request under '{category}' for targets: {', '.join(targets) if targets else 'pending target'}",
+            summary=(
+                "Inspect local system connected network interfaces, subnets, and gateways."
+                if is_local_netinfo
+                else f"Classified request under '{category}' for targets: {', '.join(targets) if targets else 'pending target'}"
+            ),
             tanglish_summary=(
                 f"Ungaloda request '{category}' category-la irukku. Target: {', '.join(targets) if targets else 'specify pannunga'}."
             ),
@@ -457,7 +473,20 @@ class AIEngine:
         steps: list[PlannedStep] = []
         cat = intent.task_category
 
-        if cat == "network" and target:
+        if cat == "network" and not target:
+            steps.append(
+                PlannedStep(
+                    stage="STAGE 2: Local Connected Network Inspection",
+                    tool_name="internal_netinfo",
+                    arguments=["local"],
+                    target=None,
+                    purpose="Inspect local connected network interfaces, subnets, default gateways, and listening ports.",
+                    why_suitable="internal_netinfo enumerates host network state safely without scanning external hosts.",
+                    expected_outcome="Connected network interfaces, subnets, gateways, and listening sockets.",
+                    risk_level="low",
+                )
+            )
+        elif cat == "network" and target:
             steps.append(
                 PlannedStep(
                     stage="STAGE 2: Reconnaissance & Service Identification",

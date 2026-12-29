@@ -15,7 +15,7 @@ from tools.nikto import NiktoAdapter
 from tools.nmap import NmapAdapter
 from tools.nuclei import NucleiAdapter
 from tools.registry import ToolRegistry
-from tools.system_tools import InternalHTTPAdapter, InternalLogParserAdapter
+from tools.system_tools import InternalHTTPAdapter, InternalLogParserAdapter, InternalNetInfoAdapter
 from tools.whatweb import WhatWebAdapter
 
 
@@ -177,3 +177,21 @@ def test_internal_http_adapter_mocked() -> None:
         parsed = adapter.parse_output(res.stdout)
         assert "content-security-policy" in parsed["missing_security_headers"]
         assert parsed["information_disclosure_headers"]["server"] == "nginx/1.24.0"
+
+
+def test_internal_netinfo_adapter_approval_and_execution() -> None:
+    scope = ScopeManager()
+    validator = CommandValidator(scope)
+    engine = CommandExecutionEngine(validator)
+    adapter = InternalNetInfoAdapter()
+
+    blocked = adapter.execute(engine, ["local"], approved=False)
+    assert blocked.executed is False
+
+    res = adapter.execute(engine, ["local"], approved=True)
+    assert res.executed is True
+    assert res.exit_code == 0
+    parsed = adapter.parse_output(res.stdout)
+    assert parsed["tool"] == "internal_netinfo"
+    assert "hostname" in parsed
+    assert isinstance(parsed["interfaces"], list)

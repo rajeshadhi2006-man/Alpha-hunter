@@ -5,6 +5,22 @@ from __future__ import annotations
 from core.ai_engine import PlannedStep
 
 
+def plan_local_network_info() -> list[PlannedStep]:
+    """Inspect connected local network interfaces, subnets, gateways, and sockets."""
+    return [
+        PlannedStep(
+            stage="STAGE 2: Local Connected Network Inspection",
+            tool_name="internal_netinfo",
+            arguments=["local"],
+            target=None,
+            purpose="Identify connected network interfaces, local IP/CIDR subnets, default gateway, and listening ports.",
+            why_suitable="internal_netinfo inspects local host network state safely without scanning external hosts.",
+            expected_outcome="Active interfaces, connected subnets, default gateways, and listening sockets.",
+            risk_level="low",
+        )
+    ]
+
+
 def plan_network_recon(target: str, ports: str | None = None) -> list[PlannedStep]:
     """Generate structured network discovery steps for an authorized target."""
     args = ["-sV", "-T4"]
