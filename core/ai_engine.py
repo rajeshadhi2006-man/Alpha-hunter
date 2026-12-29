@@ -119,7 +119,7 @@ Rules:
 3. Apply disciplined critical thinking: state explicit hypotheses, test them against observed evidence, identify gaps or false-positive risks, and propose only strictly scoped, allowlisted next steps.
 4. Return structured tool arguments as an explicit list of tokens (e.g., ["-sV", "-T4", "--top-ports", "100", "192.168.1.10"]).
 5. Choose the RIGHT tool for the task:
-   - Local connected network / interfaces / my IP / gateway / subnets / active connections: internal_netinfo (target=null, arguments=["local"])
+   - Local connected network / Wi-Fi / SSID / interfaces / my IP / gateway / subnets / active connections: internal_netinfo (target=null, arguments=["local"]). Do NOT set needs_clarification=True for local Wi-Fi or local connected network requests.
    - Remote network ports/services: nmap, nc
    - PCAP analysis: tshark, capinfos
    - HTTP headers/web tech: internal_http, whatweb, nikto, gobuster, nuclei
@@ -431,13 +431,28 @@ class AIEngine:
             category = "web"
         elif any(k in lower for k in ("vuln", "vulnerabilities", "cve", "nuclei", "security assessment")):
             category = "vulnerability"
-        elif any(k in lower for k in ("port", "service", "nmap", "scan", "recon", "connected network", "my network", "network interface", "default gateway", "my ip", "subnet", "wifi")):
+        elif any(k in lower for k in ("port", "service", "nmap", "scan", "recon", "connected network", "my network", "network interface", "default gateway", "my ip", "subnet", "wifi", "wi-fi", "wlan", "ssid")):
             category = "network"
         else:
             category = "general"
 
         is_local_netinfo = category == "network" and not targets and any(
-            k in lower for k in ("connected network", "my network", "network interface", "interfaces", "default gateway", "my ip", "local network", "my system", "connected wifi", "active connection")
+            k in lower
+            for k in (
+                "connected network",
+                "my network",
+                "network interface",
+                "interfaces",
+                "default gateway",
+                "my ip",
+                "local network",
+                "my system",
+                "wifi",
+                "wi-fi",
+                "wlan",
+                "ssid",
+                "active connection",
+            )
         )
 
         needs_clarification = False

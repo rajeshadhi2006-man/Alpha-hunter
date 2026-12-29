@@ -213,6 +213,7 @@ class InternalNetInfoAdapter(ToolAdapter):
         subnets: list[str] = []
         gateways: list[str] = []
         active_connections: list[str] = []
+        wifi_connections: list[dict[str, str]] = []
         listening_ports: list[str] = []
 
         rc_addr, out_addr = self._run_readonly(["ip", "-j", "addr"])
@@ -259,6 +260,40 @@ class InternalNetInfoAdapter(ToolAdapter):
         if rc_nm == 0 and out_nm.strip():
             active_connections = [line.strip() for line in out_nm.splitlines() if line.strip()]
 
+        # Active Wi-Fi inspection via nmcli, iwgetid, or iw
+        rc_wifi, out_wifi = self._run_readonly(
+            ["nmcli", "-t", "-f", "ACTIVE,SSID,BSSID,SIGNAL,SECURITY,DEVICE", "dev", "wifi"]
+        )
+        if rc_wifi == 0 and out_wifi.strip():
+            for line in out_wifi.splitlines():
+                if line.startswith("yes:"):
+                    parts = line.split(":")
+                    wifi_connections.append(
+                        {
+                            "ssid": parts[1] if len(parts) > 1 else "",
+                            "signal": parts[3] if len(parts) > 3 else "",
+                            "security": parts[4] if len(parts) > 4 else "",
+                            "device": parts[5] if len(parts) > 5 else "",
+                        }
+                    )
+        if not wifi_connections:
+            rc_iwg, out_iwg = self._run_readonly(["iwgetid", "-r"])
+            if rc_iwg == 0 and out_iwg.strip():
+                wifi_connections.append({"ssid": out_iwg.strip(), "source": "iwgetid"})
+
+        has_wireless_iface = any(
+            str(i.get("name", "")).startswith(("wl", "wlan", "ath", "ra")) for i in interfaces
+        )
+        if wifi_connections:
+            wifi_status = f"Connected to Wi-Fi: {', '.join(w.get('ssid', 'unknown') for w in wifi_connections)}"
+        elif has_wireless_iface:
+            wifi_status = "Wireless interface detected, but no Wi-Fi SSID is currently associated."
+        else:
+            wifi_status = (
+                "No wireless interface detected on this Linux host "
+                "(inside a VM, Kali typically uses virtual Ethernet like eth0 bridged to host Wi-Fi)."
+            )
+
         rc_ss, out_ss = self._run_readonly(["ss", "-tuln"])
         if rc_ss == 0 and out_ss.strip():
             listening_ports = [line.strip() for line in out_ss.splitlines()[1:30] if line.strip()]
@@ -270,6 +305,8 @@ class InternalNetInfoAdapter(ToolAdapter):
             "connected_subnets": subnets,
             "default_gateways": gateways,
             "active_connections": active_connections,
+            "wifi_connections": wifi_connections,
+            "wifi_status": wifi_status,
             "listening_ports": listening_ports,
         }
 
@@ -277,6 +314,8 @@ class InternalNetInfoAdapter(ToolAdapter):
         interfaces: list[dict[str, Any]] = []
         subnets: list[str] = []
         gateways: list[str] = []
+        active_connections: list[str] = []
+        wifi_connections: list[dict[str, str]] = []
         listening_ports: list[str] = []
 
         rc_ip, out_ip = self._run_readonly(["ipconfig"])
@@ -312,6 +351,40 @@ class InternalNetInfoAdapter(ToolAdapter):
             if current_name and current_ips:
                 interfaces.append({"name": current_name, "state": "UP", "addresses": current_ips})
 
+        rc_wlan, out_wlan = self._run_readonly(["netsh", "wlan", "show", "interfaces"])
+        if rc_wlan == 0 and out_wlan.strip():
+            cur_wifi: dict[str, str] = {}
+            for raw in out_wlan.splitlines():
+                if ":" not in raw:
+                    continue
+                k, v = raw.split(":", 1)
+                key = k.strip().lower()
+                val = v.strip()
+                if key == "name":
+                    if cur_wifi.get("ssid"):
+                        wifi_connections.append(cur_wifi)
+                    cur_wifi = {"interface": val}
+                elif key == "state":
+                    cur_wifi["state"] = val
+                elif key == "ssid":
+                    cur_wifi["ssid"] = val
+                elif key == "bssid":
+                    cur_wifi["bssid"] = val
+                elif key == "authentication":
+                    cur_wifi["security"] = val
+                elif key == "signal":
+                    cur_wifi["signal"] = val
+            if cur_wifi.get("ssid") and cur_wifi.get("state", "").lower() == "connected":
+                wifi_connections.append(cur_wifi)
+            for w in wifi_connections:
+                active_connections.append(f"{w.get('ssid')} (wifi:{w.get('interface', 'wlan')})")
+
+        wifi_status = (
+            f"Connected to Wi-Fi: {', '.join(w.get('ssid', '') for w in wifi_connections)}"
+            if wifi_connections
+            else "No active Wi-Fi connection detected."
+        )
+
         rc_ns, out_ns = self._run_readonly(["netstat", "-an"])
         if rc_ns == 0 and out_ns.strip():
             listening_ports = [
@@ -326,7 +399,9 @@ class InternalNetInfoAdapter(ToolAdapter):
             "interfaces": interfaces,
             "connected_subnets": subnets,
             "default_gateways": gateways,
-            "active_connections": [],
+            "active_connections": active_connections,
+            "wifi_connections": wifi_connections,
+            "wifi_status": wifi_status,
             "listening_ports": listening_ports,
         }
 
@@ -550,6 +625,7 @@ class InternalNetInfoAdapter(ToolAdapter):
         subnets: list[str] = []
         gateways: list[str] = []
         active_connections: list[str] = []
+        wifi_connections: list[dict[str, str]] = []
         listening_ports: list[str] = []
 
         rc_addr, out_addr = self._run_readonly(["ip", "-j", "addr"])
@@ -596,6 +672,40 @@ class InternalNetInfoAdapter(ToolAdapter):
         if rc_nm == 0 and out_nm.strip():
             active_connections = [line.strip() for line in out_nm.splitlines() if line.strip()]
 
+        # Active Wi-Fi inspection via nmcli, iwgetid, or iw
+        rc_wifi, out_wifi = self._run_readonly(
+            ["nmcli", "-t", "-f", "ACTIVE,SSID,BSSID,SIGNAL,SECURITY,DEVICE", "dev", "wifi"]
+        )
+        if rc_wifi == 0 and out_wifi.strip():
+            for line in out_wifi.splitlines():
+                if line.startswith("yes:"):
+                    parts = line.split(":")
+                    wifi_connections.append(
+                        {
+                            "ssid": parts[1] if len(parts) > 1 else "",
+                            "signal": parts[3] if len(parts) > 3 else "",
+                            "security": parts[4] if len(parts) > 4 else "",
+                            "device": parts[5] if len(parts) > 5 else "",
+                        }
+                    )
+        if not wifi_connections:
+            rc_iwg, out_iwg = self._run_readonly(["iwgetid", "-r"])
+            if rc_iwg == 0 and out_iwg.strip():
+                wifi_connections.append({"ssid": out_iwg.strip(), "source": "iwgetid"})
+
+        has_wireless_iface = any(
+            str(i.get("name", "")).startswith(("wl", "wlan", "ath", "ra")) for i in interfaces
+        )
+        if wifi_connections:
+            wifi_status = f"Connected to Wi-Fi: {', '.join(w.get('ssid', 'unknown') for w in wifi_connections)}"
+        elif has_wireless_iface:
+            wifi_status = "Wireless interface detected, but no Wi-Fi SSID is currently associated."
+        else:
+            wifi_status = (
+                "No wireless interface detected on this Linux host "
+                "(inside a VM, Kali typically uses virtual Ethernet like eth0 bridged to host Wi-Fi)."
+            )
+
         rc_ss, out_ss = self._run_readonly(["ss", "-tuln"])
         if rc_ss == 0 and out_ss.strip():
             listening_ports = [line.strip() for line in out_ss.splitlines()[1:30] if line.strip()]
@@ -607,6 +717,8 @@ class InternalNetInfoAdapter(ToolAdapter):
             "connected_subnets": subnets,
             "default_gateways": gateways,
             "active_connections": active_connections,
+            "wifi_connections": wifi_connections,
+            "wifi_status": wifi_status,
             "listening_ports": listening_ports,
         }
 
@@ -614,6 +726,8 @@ class InternalNetInfoAdapter(ToolAdapter):
         interfaces: list[dict[str, Any]] = []
         subnets: list[str] = []
         gateways: list[str] = []
+        active_connections: list[str] = []
+        wifi_connections: list[dict[str, str]] = []
         listening_ports: list[str] = []
 
         rc_ip, out_ip = self._run_readonly(["ipconfig"])
@@ -649,6 +763,40 @@ class InternalNetInfoAdapter(ToolAdapter):
             if current_name and current_ips:
                 interfaces.append({"name": current_name, "state": "UP", "addresses": current_ips})
 
+        rc_wlan, out_wlan = self._run_readonly(["netsh", "wlan", "show", "interfaces"])
+        if rc_wlan == 0 and out_wlan.strip():
+            cur_wifi: dict[str, str] = {}
+            for raw in out_wlan.splitlines():
+                if ":" not in raw:
+                    continue
+                k, v = raw.split(":", 1)
+                key = k.strip().lower()
+                val = v.strip()
+                if key == "name":
+                    if cur_wifi.get("ssid"):
+                        wifi_connections.append(cur_wifi)
+                    cur_wifi = {"interface": val}
+                elif key == "state":
+                    cur_wifi["state"] = val
+                elif key == "ssid":
+                    cur_wifi["ssid"] = val
+                elif key == "bssid":
+                    cur_wifi["bssid"] = val
+                elif key == "authentication":
+                    cur_wifi["security"] = val
+                elif key == "signal":
+                    cur_wifi["signal"] = val
+            if cur_wifi.get("ssid") and cur_wifi.get("state", "").lower() == "connected":
+                wifi_connections.append(cur_wifi)
+            for w in wifi_connections:
+                active_connections.append(f"{w.get('ssid')} (wifi:{w.get('interface', 'wlan')})")
+
+        wifi_status = (
+            f"Connected to Wi-Fi: {', '.join(w.get('ssid', '') for w in wifi_connections)}"
+            if wifi_connections
+            else "No active Wi-Fi connection detected."
+        )
+
         rc_ns, out_ns = self._run_readonly(["netstat", "-an"])
         if rc_ns == 0 and out_ns.strip():
             listening_ports = [
@@ -663,7 +811,9 @@ class InternalNetInfoAdapter(ToolAdapter):
             "interfaces": interfaces,
             "connected_subnets": subnets,
             "default_gateways": gateways,
-            "active_connections": [],
+            "active_connections": active_connections,
+            "wifi_connections": wifi_connections,
+            "wifi_status": wifi_status,
             "listening_ports": listening_ports,
         }
 

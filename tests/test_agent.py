@@ -542,6 +542,7 @@ def test_local_connected_network_intent_and_execution(tmp_path) -> None:
     intent = ai.understand_prompt("find the connected network in my system")
     assert intent.task_category == "network"
     assert intent.needs_clarification is False
+    assert ai.understand_prompt("find wifi connected").needs_clarification is False
     plan = ai.build_plan(intent, ["nmap", "internal_netinfo"])
     assert len(plan.steps) == 1
     assert plan.steps[0].tool_name == "internal_netinfo"

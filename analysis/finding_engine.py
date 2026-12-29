@@ -196,6 +196,7 @@ class FindingEngine:
                     "evidence": (
                         f"Subnets: {', '.join(subnets) or 'None detected'}\n"
                         f"Gateways: {', '.join(gateways) or 'None detected'}\n"
+                        f"Wi-Fi Status: {parsed.get('wifi_status', 'N/A')}\n"
                         f"Active connections: {', '.join(parsed.get('active_connections', [])) or 'N/A'}"
                     ),
                     "cve": "",

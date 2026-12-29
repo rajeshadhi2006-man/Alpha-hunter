@@ -195,3 +195,5 @@ def test_internal_netinfo_adapter_approval_and_execution() -> None:
     assert parsed["tool"] == "internal_netinfo"
     assert "hostname" in parsed
     assert isinstance(parsed["interfaces"], list)
+    assert isinstance(parsed["wifi_connections"], list)
+    assert "wifi_status" in parsed
