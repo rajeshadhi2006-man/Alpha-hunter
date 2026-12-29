@@ -56,6 +56,11 @@ def default_command(
         "--no-log",
         help="Disable saving file logs and SQLite session history to disk.",
     ),
+    ctf: bool = typer.Option(
+        False,
+        "--ctf",
+        help="Activate specialized CTF mode for challenge solving.",
+    ),
 ) -> None:
     """Launch interactive ALPHA HUNTER terminal mode when no subcommand is given."""
     cfg = load_config()
@@ -66,6 +71,11 @@ def default_command(
         os.environ["ALPHA_HUNTER_SAVE_HISTORY"] = "false"
         cfg.save_logs = False
         cfg.save_history = False
+    if ctf:
+        import os
+
+        os.environ["ALPHA_HUNTER_CTF_MODE"] = "true"
+        cfg.ctf_mode = True
     setup_logging(cfg)
     if not require_terminal_login(cfg, console):
         raise typer.Exit(code=1)

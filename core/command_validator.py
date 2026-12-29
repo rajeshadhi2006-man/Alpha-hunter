@@ -41,6 +41,8 @@ ALLOWED_TOOLS: dict[str, dict[str, object]] = {
     "zaproxy": {"pkg": "zaproxy", "requires_target": True, "banned_flags": set()},
     "exiftool": {"pkg": "libimage-exiftool-perl", "requires_target": True, "banned_flags": set()},
     "binwalk": {"pkg": "binwalk", "requires_target": True, "banned_flags": set()},
+    "steghide": {"pkg": "steghide", "requires_target": True, "banned_flags": set()},
+    "zsteg": {"pkg": "ruby-zsteg", "requires_target": True, "banned_flags": set()},
     "strings": {"pkg": "binutils", "requires_target": True, "banned_flags": set()},
     "file": {"pkg": "file", "requires_target": True, "banned_flags": set()},
     "foremost": {"pkg": "foremost", "requires_target": True, "banned_flags": set()},
@@ -59,6 +61,8 @@ ALLOWED_TOOLS: dict[str, dict[str, object]] = {
     "internal_http": {"pkg": "builtin", "requires_target": True, "banned_flags": set()},
     "internal_log_parser": {"pkg": "builtin", "requires_target": True, "banned_flags": set()},
     "internal_netinfo": {"pkg": "builtin", "requires_target": False, "banned_flags": set()},
+    "internal_ctf_crypto": {"pkg": "builtin", "requires_target": False, "banned_flags": set()},
+    "internal_ctf_stego": {"pkg": "builtin", "requires_target": True, "banned_flags": set()},
 }
 
 _AWK_DANGEROUS_RE = re.compile(r"\b(system|getline)\s*\(", re.IGNORECASE)

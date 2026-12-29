@@ -659,3 +659,37 @@ def test_no_disk_log_and_in_memory_history_mode(tmp_path) -> None:
     assert len(ctx["prompts"]) == 1
     assert not (tmp_path / "should_not_exist.db").exists()
 
+
+def test_ctf_mode_activation_and_crypto_flag_workflow(tmp_path) -> None:
+    import base64
+
+    cfg = AppConfig(
+        db_path=tmp_path / "ctf.db",
+        reports_dir=tmp_path / "reports",
+        logs_dir=tmp_path / "logs",
+    )
+    db = DatabaseManager(cfg.db_path)
+    session = InvestigationSession.start_new(memory=MemoryManager(db), title="CTF Session")
+    console = Console(file=StringIO(), force_terminal=False)
+    agent = AlphaHunterAgent(
+        config=cfg,
+        console=console,
+        prompter=TerminalPrompter(console),
+        session=session,
+        provider_manager=ProviderManager(cfg),
+        registry=ToolRegistry(),
+        approval_input_fn=lambda: "1",
+        scope_confirm_fn=lambda t: True,
+    )
+
+    act_res = agent.handle_prompt("activate ctf mode")
+    assert act_res["status"] == "ctf_enabled"
+    assert cfg.ctf_mode is True
+    assert agent.ai_engine.ctf_mode is True
+
+    encoded = base64.b64encode(b"HTB{ctf_mode_works}").decode("ascii")
+    solve_res = agent.handle_prompt(f'decode base64 "{encoded}"')
+    assert solve_res["status"] == "completed"
+    assert any("HTB{ctf_mode_works}" in f["title"] for f in solve_res["findings"])
+    assert "CTF Flag Pattern Detected" in console.file.getvalue()
+

@@ -19,6 +19,7 @@ from core.config import AppConfig
 from core.planner import InvestigationPlanner
 from core.provider_manager import ProviderManager
 from core.session import InvestigationSession
+from modules.ctf import extract_flag_candidates
 from reporting import next_report_base_path
 from reporting.html_report import generate_html_report
 from reporting.json_report import generate_json_report
@@ -49,7 +50,11 @@ class AlphaHunterAgent:
         self.provider_manager = provider_manager
         self.registry = registry
 
-        self.ai_engine = AIEngine(provider_manager, default_language=config.language)
+        self.ai_engine = AIEngine(
+            provider_manager,
+            default_language=config.language,
+            ctf_mode=config.ctf_mode,
+        )
         self.planner = InvestigationPlanner(self.ai_engine, self.registry)
         self.validator = CommandValidator(self.session.scope)
         self.exec_engine = CommandExecutionEngine(
@@ -82,6 +87,11 @@ class AlphaHunterAgent:
         "okay",
     }
 
+    def set_ctf_mode(self, enabled: bool) -> None:
+        """Toggle CTF mode on both config and AI engine."""
+        self.config.ctf_mode = enabled
+        self.ai_engine.ctf_mode = enabled
+
     def handle_prompt(self, user_prompt: str, auto_report: bool = False) -> dict:
         """Run the unified AI + CLI pipeline for one natural-language prompt."""
         prompt = user_prompt.strip()
@@ -89,6 +99,35 @@ class AlphaHunterAgent:
             return {"status": "empty"}
 
         normalized = prompt.lower().rstrip("!.,?")
+        if normalized in {
+            "activate ctf mode",
+            "enable ctf mode",
+            "start ctf mode",
+            "ctf mode on",
+            "turn on ctf mode",
+        }:
+            self.set_ctf_mode(True)
+            msg = (
+                "CTF Mode ACTIVATED. Specialized workflows enabled:\n"
+                "- Crypto & encodings: internal_ctf_crypto (Base64/Hex/ROT13/Caesar/XOR/JWT/hashes)\n"
+                "- Stego & forensics: internal_ctf_stego, exiftool, binwalk, strings, tshark\n"
+                "- Web, Reverse & Box Recon: internal_http, whatweb, gobuster, readelf, objdump, nmap -sV -sC\n"
+                "Automatic flag detection (flag{...}, CTF{...}, HTB{...}, THM{...}, picoCTF{...}) is active."
+            )
+            print_ai_reply(self.console, "CTF Mode Active", msg)
+            return {"status": "ctf_enabled", "ctf_mode": True}
+
+        if normalized in {
+            "deactivate ctf mode",
+            "disable ctf mode",
+            "stop ctf mode",
+            "ctf mode off",
+            "turn off ctf mode",
+        }:
+            self.set_ctf_mode(False)
+            print_ai_reply(self.console, "CTF Mode Disabled", "Returned to standard security assessment mode.")
+            return {"status": "ctf_disabled", "ctf_mode": False}
+
         if normalized in self._INSTANT_GREETINGS:
             reply = (
                 "ALPHA HUNTER ready. Describe an authorized security task, for example:\n"
@@ -250,6 +289,15 @@ class AlphaHunterAgent:
                 "tshark",
                 "wireshark",
                 "journalctl",
+                "ctf",
+                "decode",
+                "base64",
+                "rot13",
+                "caesar",
+                "xor",
+                "jwt",
+                "cipher",
+                "hex",
             )
         )
 
@@ -378,6 +426,14 @@ class AlphaHunterAgent:
             self.session.memory.record_finding(self.session.session_id, finding)
 
         print_ai_reply(self.console, "Evidence Summary", ai_analysis.summary)
+        if self.config.ctf_mode:
+            detected_flags = extract_flag_candidates(f"{result.stdout}\n{result.stderr}")
+            if detected_flags:
+                print_ai_reply(
+                    self.console,
+                    "CTF Flag Pattern Detected",
+                    "\n".join(f"- {fl}" for fl in detected_flags),
+                )
         with self.console.status("[bold cyan]AI evaluating hypotheses & next steps...[/bold cyan]"):
             followups, evaluation = self.planner.create_followup_steps(
                 tool_name=decision.tool_name,

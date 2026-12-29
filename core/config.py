@@ -65,6 +65,7 @@ class AppConfig(BaseModel):
     log_level: str = "INFO"
     save_logs: bool = False
     save_history: bool = True
+    ctf_mode: bool = False
     db_path: Path = Path("alpha_hunter.db")
     reports_dir: Path = Path("reports")
     logs_dir: Path = Path("logs")
@@ -133,6 +134,7 @@ class AppConfig(BaseModel):
             "Default Timeout (s)": str(self.default_timeout),
             "Max Output (bytes)": str(self.max_output_bytes),
             "Terminal Password Lock": "Enabled" if self.password_hash else "Disabled",
+            "CTF Mode": "Active" if self.ctf_mode else "Standard",
             "Pre-authorized Targets": ", ".join(self.authorized_targets) if self.authorized_targets else "Prompt on demand",
         }
 
@@ -231,6 +233,7 @@ def load_config(env_path: Path | None = None, base_dir: Path | None = None) -> A
         log_level=os.getenv("LOG_LEVEL", "INFO"),
         save_logs=_env_bool("ALPHA_HUNTER_SAVE_LOGS", False),
         save_history=_env_bool("ALPHA_HUNTER_SAVE_HISTORY", True),
+        ctf_mode=_env_bool("ALPHA_HUNTER_CTF_MODE", False),
         db_path=_resolve_path(os.getenv("ALPHA_HUNTER_DB", ""), "alpha_hunter.db"),
         reports_dir=_resolve_path(os.getenv("ALPHA_HUNTER_REPORTS_DIR", ""), "reports"),
         logs_dir=_resolve_path(os.getenv("ALPHA_HUNTER_LOGS_DIR", ""), "logs"),

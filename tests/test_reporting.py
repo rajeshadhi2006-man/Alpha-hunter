@@ -187,3 +187,14 @@ def test_banner_hides_diagnostics_by_default_and_shows_in_doctor() -> None:
     render_banner(Console(file=buf_doc, force_terminal=False), diag, show_diagnostics=True)
     assert "System Diagnostics" in buf_doc.getvalue()
 
+
+def test_cli_ctf_flag_sets_ctf_mode(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("ALPHA_HUNTER_DB", str(tmp_path / "ctf_cli.db"))
+    monkeypatch.setenv("ALPHA_HUNTER_REPORTS_DIR", str(tmp_path / "reports"))
+    monkeypatch.setenv("ALPHA_HUNTER_LOGS_DIR", str(tmp_path / "logs"))
+
+    runner = CliRunner()
+    res = runner.invoke(main.app, ["--ctf", "config"])
+    assert res.exit_code == 0
+    assert "Active" in res.stdout
+

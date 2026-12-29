@@ -6,6 +6,13 @@ from typing import Any
 
 from core.ai_engine import AIEngine, CriticalThinkingEvaluation, InvestigationPlan, PlannedStep, TaskIntent
 from modules.crypto import plan_cert_inspection
+from modules.ctf import (
+    plan_ctf_crypto,
+    plan_ctf_network,
+    plan_ctf_reverse,
+    plan_ctf_triage,
+    plan_ctf_web,
+)
 from modules.forensics import plan_pcap_analysis
 from modules.network import plan_local_network_info, plan_network_recon
 from modules.reverse import plan_elf_analysis
@@ -35,23 +42,38 @@ class InvestigationPlanner:
         # Ensure domain-specific tool selection if AI returned no steps for an actionable category
         if not plan.steps and intent.task_category == "network" and not intent.targets:
             plan.steps = plan_local_network_info()
+        elif not plan.steps and intent.task_category == "ctf":
+            if intent.targets:
+                t = intent.targets[0]
+                if t.startswith(("http://", "https://")):
+                    plan.steps = plan_ctf_web(t, available)
+                elif t.lower().endswith((".elf", ".bin")):
+                    plan.steps = plan_ctf_reverse(t, available)
+                elif t.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".txt", ".img")):
+                    plan.steps = plan_ctf_triage(t, available)
+                else:
+                    plan.steps = plan_ctf_network(t)
+            else:
+                plan.steps = plan_ctf_crypto(intent.objective)
         elif not plan.steps and intent.targets:
             target = intent.targets[0]
             fallback_steps: list[PlannedStep] = []
-            if intent.task_category == "network":
-                fallback_steps = plan_network_recon(target)
+            if self.ai_engine.ctf_mode and intent.task_category in {"stego", "forensics"} and not target.lower().endswith((".pcap", ".pcapng")):
+                fallback_steps = plan_ctf_triage(target, available)
+            elif intent.task_category == "network":
+                fallback_steps = plan_ctf_network(target) if self.ai_engine.ctf_mode else plan_network_recon(target)
             elif intent.task_category == "web":
-                fallback_steps = plan_web_assessment(target, available)
+                fallback_steps = plan_ctf_web(target, available) if self.ai_engine.ctf_mode else plan_web_assessment(target, available)
             elif intent.task_category == "soc":
                 fallback_steps = plan_soc_investigation(target)
             elif intent.task_category == "forensics":
                 fallback_steps = plan_pcap_analysis(target, available)
             elif intent.task_category == "crypto":
-                fallback_steps = plan_cert_inspection(target)
+                fallback_steps = plan_ctf_crypto(target) if self.ai_engine.ctf_mode else plan_cert_inspection(target)
             elif intent.task_category == "stego":
-                fallback_steps = plan_stego_inspection(target, available)
+                fallback_steps = plan_ctf_triage(target, available) if self.ai_engine.ctf_mode else plan_stego_inspection(target, available)
             elif intent.task_category == "reverse":
-                fallback_steps = plan_elf_analysis(target, available)
+                fallback_steps = plan_ctf_reverse(target, available) if self.ai_engine.ctf_mode else plan_elf_analysis(target, available)
             plan.steps = fallback_steps
 
         return plan

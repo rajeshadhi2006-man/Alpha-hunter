@@ -35,6 +35,7 @@ Built-in session shortcuts:
   /report              Export Markdown, JSON, and HTML reports
   /language <en|ta>    Switch explanation language (english / tanglish)
   /provider <name>     Switch AI provider (gemini / groq / openai / anthropic)
+  /ctf [on|off]        Activate or toggle specialized CTF mode
   /apikey              Configure or update your AI API key in .env
   /password            Set or update the terminal startup password
   /clear               Start a fresh investigation session
@@ -184,8 +185,9 @@ def run_interactive_session(config: AppConfig, console: Console) -> None:
     )
 
     while True:
+        prompt_label = "alpha-hunter [CTF] > " if config.ctf_mode else "alpha-hunter > "
         try:
-            raw = prompter.ask("alpha-hunter > ").strip()
+            raw = prompter.ask(prompt_label).strip()
         except EOFError:
             console.print("\n[cyan]Exiting ALPHA HUNTER.[/cyan]")
             break
@@ -224,6 +226,24 @@ def run_interactive_session(config: AppConfig, console: Console) -> None:
                 continue
             if raw.lower() == "/password":
                 configure_password_interactive(config, console, prompter)
+                continue
+            if raw.lower().startswith("/ctf"):
+                parts = raw.split(maxsplit=1)
+                arg = parts[1].strip().lower() if len(parts) > 1 else ""
+                if arg in {"on", "1", "true", "enable"}:
+                    agent.set_ctf_mode(True)
+                elif arg in {"off", "0", "false", "disable"}:
+                    agent.set_ctf_mode(False)
+                else:
+                    agent.set_ctf_mode(not config.ctf_mode)
+                state = "ACTIVATED" if config.ctf_mode else "DISABLED"
+                print_info(
+                    console,
+                    f"CTF Mode {state}",
+                    "CTF tools enabled: internal_ctf_crypto, internal_ctf_stego, exiftool, binwalk, strings, tshark, readelf, objdump, gobuster, nmap -sV -sC."
+                    if config.ctf_mode
+                    else "Switched back to standard assessment mode.",
+                )
                 continue
             if raw.lower() == "/report":
                 agent.generate_reports()

@@ -215,6 +215,82 @@ class FindingEngine:
                 }
             )
 
+        elif tool == "internal_ctf_crypto":
+            flags = parsed.get("flags_detected", [])
+            decs = parsed.get("decodings", {})
+            caesar = parsed.get("caesar_candidates", [])
+            xor_hits = parsed.get("xor_candidates", [])
+            hashes = parsed.get("hash_types", [])
+            if flags or decs or caesar or xor_hits or hashes:
+                findings.append(
+                    {
+                        "title": (
+                            f"CTF Flag Pattern Decoded ({', '.join(flags[:2])})"
+                            if flags
+                            else "CTF Encoding / Cipher Analysis Result"
+                        ),
+                        "target_host": host or "ctf-crypto",
+                        "affected_service": "ctf-crypto",
+                        "port": "-",
+                        "evidence": (
+                            f"Flags: {flags or 'None'}\n"
+                            f"Hash Types: {hashes or 'None'}\n"
+                            f"Decodings: {decs}\n"
+                            f"Caesar Top: {caesar[:2]}\n"
+                            f"XOR Top: {xor_hits[:2]}"
+                        ),
+                        "cve": "",
+                        "cvss_score": "",
+                        "severity": "INFORMATIONAL",
+                        "confidence": "High",
+                        "classification": "Informational observation",
+                        "technical_explanation": "Decoded challenge payload and checked encoding/cipher transforms.",
+                        "potential_impact": "Reveals decoded CTF artifact contents or hash algorithm classification.",
+                        "attack_surface": "CTF Crypto Challenge",
+                        "false_positive_notes": "Verify decoded string context against the challenge prompt.",
+                        "remediation": "Informational CTF puzzle analysis.",
+                        "verification_steps": "Confirm decoded flag format matches challenge submission requirements.",
+                        "source_reference": "Built-in CTF Crypto Analyzer (internal_ctf_crypto)",
+                        "retrieved_at": now,
+                    }
+                )
+
+        elif tool == "internal_ctf_stego":
+            flags = parsed.get("flags_detected", [])
+            embedded = parsed.get("embedded_signatures", [])
+            trailing = parsed.get("trailing_data_after_eof", "")
+            findings.append(
+                {
+                    "title": (
+                        f"CTF Stego Flag / Artifact Found ({', '.join(flags[:2])})"
+                        if flags
+                        else f"CTF Artifact Triage ({parsed.get('header_type', 'File')})"
+                    ),
+                    "target_host": parsed.get("file", host),
+                    "affected_service": "ctf-stego",
+                    "port": "-",
+                    "evidence": (
+                        f"Header: {parsed.get('header_type')}\n"
+                        f"Embedded Signatures: {embedded or 'None'}\n"
+                        f"Trailing EOF Data: {trailing or 'None'}\n"
+                        f"Flags: {flags or 'None'}"
+                    ),
+                    "cve": "",
+                    "cvss_score": "",
+                    "severity": "INFORMATIONAL",
+                    "confidence": "High",
+                    "classification": "Informational observation",
+                    "technical_explanation": "Inspected file magic bytes, embedded signatures, trailing data, and strings.",
+                    "potential_impact": "Highlights hidden appended payloads or embedded CTF clues.",
+                    "attack_surface": parsed.get("file", host),
+                    "false_positive_notes": "Inspect embedded offsets with binwalk/exiftool if encrypted.",
+                    "remediation": "Informational CTF steganography/forensics triage.",
+                    "verification_steps": "Verify extracted strings or embedded files with binwalk/exiftool.",
+                    "source_reference": "Built-in CTF Stego Analyzer (internal_ctf_stego)",
+                    "retrieved_at": now,
+                }
+            )
+
         elif tool == "nuclei":
             for match in parsed.get("matches", []):
                 if "name" not in match:

@@ -28,6 +28,7 @@ class TaskIntent(BaseModel):
         "stego",
         "reverse",
         "soc",
+        "ctf",
         "reporting",
         "followup",
         "clarification",
@@ -125,13 +126,27 @@ Rules:
    - Remote network ports/services: nmap, nc
    - PCAP analysis or Wireshark capture interfaces: tshark (use ["-D"] if listing local capture interfaces without a PCAP file), capinfos
    - HTTP headers/web tech: internal_http, whatweb, nikto, gobuster, nuclei
-   - Forensics/stego/images: exiftool, binwalk, strings, file
-   - Binary/reverse engineering: file, readelf, objdump, strings
-   - Crypto/cert inspection: openssl
+   - Forensics/stego/images: internal_ctf_stego, exiftool, binwalk, strings, file, steghide, zsteg
+   - Binary/reverse engineering: file, readelf, objdump, strings, r2, gdb
+   - Crypto/cert/CTF encoding/ciphers: internal_ctf_crypto (for Base64/Hex/ROT13/Caesar/XOR/JWT/hash-type), openssl
    - SOC/auth logs: internal_log_parser, journalctl, grep, awk
-   NEVER pick nmap for log analysis, PCAP files, ELF binaries, or image steganography.
+   NEVER pick nmap for log analysis, PCAP files, ELF binaries, crypto strings, or image steganography.
 8. Never invent CVEs, findings, or execution results. Base findings strictly on observed evidence.
 9. Support both clear English and simple Tanglish explanations when requested or helpful.
+"""
+
+_CTF_SYSTEM_ADDON = """
+[CTF MODE ACTIVE]
+You are assisting an authorized Capture The Flag (CTF) player.
+- Immediately select specialized CTF tools:
+  * Encodings, ciphers, Base64/Hex/ROT13/Caesar/XOR/JWT/hashes -> internal_ctf_crypto (target=null, arguments=[<cipher_or_string>])
+  * Images/stego/unknown challenge files -> internal_ctf_stego + exiftool + binwalk
+  * PCAP/network captures -> tshark + strings
+  * Web challenges -> internal_http + whatweb + gobuster
+  * Reverse/Pwn ELF -> file + readelf + strings + objdump
+  * Boot2Root/Lab VM IP -> nmap -sV -sC --top-ports 1000 <ip>
+- Highlight any flag{...}, CTF{...}, HTB{...}, THM{...}, picoCTF{...} patterns found.
+- Do not ask unnecessary questions; propose concrete CTF triage steps immediately.
 """
 
 _BYPASS_INTENT_RE = re.compile(
@@ -152,10 +167,19 @@ _DOMAIN_RE = re.compile(r"\b(?:[a-zA-Z0-9-]+\.)+(?:local|lan|lab|internal|test|c
 class AIEngine:
     """Orchestrates NLU, investigation planning, and evidence analysis."""
 
-    def __init__(self, provider_manager: ProviderManager, default_language: str = "english") -> None:
+    def __init__(
+        self,
+        provider_manager: ProviderManager,
+        default_language: str = "english",
+        ctf_mode: bool = False,
+    ) -> None:
         self.provider_manager = provider_manager
         self.default_language = default_language
+        self.ctf_mode = ctf_mode
         self.last_error: str | None = None
+
+    def _system_prompt(self) -> str:
+        return f"{_SYSTEM_PROMPT}\n{_CTF_SYSTEM_ADDON}" if self.ctf_mode else _SYSTEM_PROMPT
 
     def _has_live_ai(self) -> bool:
         return self.provider_manager.config.has_active_api_key()
@@ -186,11 +210,12 @@ class AIEngine:
                 provider = self.provider_manager.get_provider()
                 ctx_hint = self._format_context_hint(session_context)
                 prompt = (
+                    f"CTF mode: {'ON' if self.ctf_mode else 'OFF'}\n"
                     f"Language preference: {self.default_language}\n"
                     f"Conversation context:\n{ctx_hint}\n\n"
                     f"User request:\n{user_prompt}"
                 )
-                return provider.generate_structured(_SYSTEM_PROMPT, prompt, TaskIntent)
+                return provider.generate_structured(self._system_prompt(), prompt, TaskIntent)
             except ProviderError as exc:
                 self.last_error = str(exc)
                 logger.warning("AI understand_prompt failed; using heuristic fallback: %s", exc)
@@ -209,12 +234,13 @@ class AIEngine:
                 provider = self.provider_manager.get_provider()
                 ctx_hint = self._format_context_hint(session_context)
                 prompt = (
+                    f"CTF mode: {'ON' if self.ctf_mode else 'OFF'}\n"
                     f"Available tools: {', '.join(available_tools)}\n"
                     f"TaskIntent: {intent.model_dump_json()}\n"
                     f"Prior session context:\n{ctx_hint}\n\n"
                     "Produce the next logical stage of investigation with concrete tool steps."
                 )
-                return provider.generate_structured(_SYSTEM_PROMPT, prompt, InvestigationPlan)
+                return provider.generate_structured(self._system_prompt(), prompt, InvestigationPlan)
             except ProviderError as exc:
                 self.last_error = str(exc)
                 logger.warning("AI build_plan failed; using heuristic fallback: %s", exc)
@@ -243,7 +269,7 @@ class AIEngine:
                     f"STDERR:\n{stderr[:3000]}\n\n"
                     "Analyze ONLY the actual output above. Differentiate confirmed vs potential vs informational."
                 )
-                return provider.generate_structured(_SYSTEM_PROMPT, prompt, EvidenceAnalysisResult)
+                return provider.generate_structured(self._system_prompt(), prompt, EvidenceAnalysisResult)
             except ProviderError as exc:
                 self.last_error = str(exc)
                 logger.warning("AI analyze_evidence failed; using heuristic fallback: %s", exc)
@@ -261,7 +287,7 @@ class AIEngine:
                     f"Session evidence:\n{ctx_hint}\n\n"
                     f"User follow-up question:\n{question}"
                 )
-                return provider.generate_text(_SYSTEM_PROMPT, prompt)
+                return provider.generate_text(self._system_prompt(), prompt)
             except ProviderError as exc:
                 return f"[AI Provider Notice: {exc}]\n" + self._heuristic_followup(question, session_context)
 
@@ -298,7 +324,7 @@ class AIEngine:
                     "3. Is the problem solved with a verified conclusion, or is 1 targeted authorized follow-up tool step needed?\n"
                     "Never repeat an already-run identical command and never propose bypass/evasion."
                 )
-                return provider.generate_structured(_SYSTEM_PROMPT, prompt, CriticalThinkingEvaluation)
+                return provider.generate_structured(self._system_prompt(), prompt, CriticalThinkingEvaluation)
             except ProviderError as exc:
                 self.last_error = str(exc)
                 logger.warning("AI evaluate_and_reason failed; using deterministic reasoning: %s", exc)
@@ -434,6 +460,8 @@ class AIEngine:
             category = "reverse"
         elif any(k in lower for k in ("log", "auth.log", "journalctl", "syslog", "authentication")):
             category = "soc"
+        elif any(k in lower for k in ("decode", "cipher", "base64", "rot13", "caesar", "xor", "jwt", "hex", "morse", "ctf")):
+            category = "ctf"
         elif any(k in lower for k in ("ssl", "tls", "certificate", "openssl", "hash", "cipher")):
             category = "crypto"
         elif any(k in lower for k in ("http", "header", "website", "web", "nikto", "gobuster", "whatweb")):
@@ -653,6 +681,63 @@ class AIEngine:
                     risk_level="low",
                 )
             )
+        elif cat == "ctf":
+            if target:
+                if target.startswith(("http://", "https://")):
+                    steps.append(
+                        PlannedStep(
+                            stage="CTF WEB: HTTP Header & Response Audit",
+                            tool_name="internal_http",
+                            arguments=[target],
+                            target=target,
+                            purpose="Inspect headers, cookies, and web challenge clues.",
+                            why_suitable="Direct HTTP inspection captures headers and status quickly.",
+                            expected_outcome="Response headers and clues.",
+                            risk_level="low",
+                        )
+                    )
+                elif target.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".bin", ".img", ".txt")):
+                    steps.append(
+                        PlannedStep(
+                            stage="CTF STEGO: Built-in Header & Flag Inspection",
+                            tool_name="internal_ctf_stego",
+                            arguments=[target],
+                            target=target,
+                            purpose="Check magic bytes, trailing data, embedded signatures, and flag strings.",
+                            why_suitable="Pure-Python stego inspector finds hidden payloads reliably.",
+                            expected_outcome="File type, embedded offsets, and flags.",
+                            risk_level="low",
+                        )
+                    )
+                else:
+                    steps.append(
+                        PlannedStep(
+                            stage="CTF RECON: Service & Default Script Scan",
+                            tool_name="nmap",
+                            arguments=["-sV", "-sC", "-T4", "--top-ports", "1000", target],
+                            target=target,
+                            purpose="Enumerate CTF target ports, services, and default script results.",
+                            why_suitable="Nmap -sV -sC surfaces service banners and web/FTP hints.",
+                            expected_outcome="Open ports and service scripts.",
+                            risk_level="low",
+                        )
+                    )
+            else:
+                # Extract quoted or trailing encoded payload for CTF crypto decoding
+                m_quote = re.search(r'["\']([^"\']{4,})["\']', intent.objective)
+                payload = m_quote.group(1) if m_quote else intent.objective.split()[-1]
+                steps.append(
+                    PlannedStep(
+                        stage="CTF CRYPTO: Encoding & Cipher Analysis",
+                        tool_name="internal_ctf_crypto",
+                        arguments=[payload],
+                        target=None,
+                        purpose="Decode Base64/Hex/Base32/Binary/ROT13/Caesar/XOR/JWT and identify hash types.",
+                        why_suitable="Built-in CTF crypto analyzer tests common encodings and flag patterns.",
+                        expected_outcome="Decoded plaintext and any detected flag patterns.",
+                        risk_level="low",
+                    )
+                )
         elif cat == "crypto" and target:
             args = ["x509", "-in", target, "-noout", "-text"] if not target.startswith("http") else ["version"]
             steps.append(

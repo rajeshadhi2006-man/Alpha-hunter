@@ -15,7 +15,13 @@ from tools.nikto import NiktoAdapter
 from tools.nmap import NmapAdapter
 from tools.nuclei import NucleiAdapter
 from tools.registry import ToolRegistry
-from tools.system_tools import InternalHTTPAdapter, InternalLogParserAdapter, InternalNetInfoAdapter
+from tools.system_tools import (
+    InternalCTFCryptoAdapter,
+    InternalCTFStegoAdapter,
+    InternalHTTPAdapter,
+    InternalLogParserAdapter,
+    InternalNetInfoAdapter,
+)
 from tools.whatweb import WhatWebAdapter
 
 
@@ -197,3 +203,32 @@ def test_internal_netinfo_adapter_approval_and_execution() -> None:
     assert isinstance(parsed["interfaces"], list)
     assert isinstance(parsed["wifi_connections"], list)
     assert "wifi_status" in parsed
+
+
+def test_internal_ctf_crypto_and_stego_adapters(tmp_path) -> None:
+    import base64
+
+    scope = ScopeManager()
+    validator = CommandValidator(scope)
+    engine = CommandExecutionEngine(validator)
+
+    # Crypto decoding: Base64 + flag detection
+    b64_flag = base64.b64encode(b"CTF{decoded_base64_flag}").decode("ascii")
+    crypto_adapter = InternalCTFCryptoAdapter()
+    c_res = crypto_adapter.execute(engine, [b64_flag], approved=True)
+    assert c_res.executed is True
+    c_parsed = crypto_adapter.parse_output(c_res.stdout)
+    assert c_parsed["decodings"]["base64"] == "CTF{decoded_base64_flag}"
+    assert "CTF{decoded_base64_flag}" in c_parsed["flags_detected"]
+
+    # Stego file inspection: PNG with trailing flag after IEND
+    img_path = tmp_path / "challenge.png"
+    img_path.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x00IEND\xaeB`\x82FLAG{trailing_png_clue}")
+    scope.add_target(str(img_path))
+    stego_adapter = InternalCTFStegoAdapter()
+    s_res = stego_adapter.execute(engine, [str(img_path)], target=str(img_path), approved=True)
+    assert s_res.executed is True
+    s_parsed = stego_adapter.parse_output(s_res.stdout)
+    assert s_parsed["header_type"] == "PNG image"
+    assert "FLAG{trailing_png_clue}" in s_parsed["trailing_data_after_eof"]
+    assert "FLAG{trailing_png_clue}" in s_parsed["flags_detected"]

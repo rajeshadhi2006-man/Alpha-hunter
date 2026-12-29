@@ -9,6 +9,8 @@ from tools.nikto import NiktoAdapter
 from tools.nmap import NmapAdapter
 from tools.nuclei import NucleiAdapter
 from tools.system_tools import (
+    InternalCTFCryptoAdapter,
+    InternalCTFStegoAdapter,
     InternalHTTPAdapter,
     InternalLogParserAdapter,
     InternalNetInfoAdapter,
@@ -38,6 +40,8 @@ class ToolRegistry:
             InternalHTTPAdapter(),
             InternalLogParserAdapter(),
             InternalNetInfoAdapter(),
+            InternalCTFCryptoAdapter(),
+            InternalCTFStegoAdapter(),
             *build_standard_system_adapters(),
         ]
         for adapter in adapters:
